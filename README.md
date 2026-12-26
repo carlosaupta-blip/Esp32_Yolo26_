@@ -151,11 +151,11 @@ face-recognition-ismus-fomib-1/
 
 ## 4. Etapa 1 — Entrenamiento en Colab
 
-> **Nota:** el cuaderno de entrenamiento de este proyecto específico
-> (`EntrenamientoYOLO262`) **no está incluido en el repositorio**. El flujo de abajo
-> replica el tutorial oficial de Espressif (`quantize_yolo26_roboflow.ipynb`, incluido
-> en `esp-dl/examples/tutorial/.../quantize_yolo26/`) adaptado a tu dataset. Puedes
-> copiar ese cuaderno como base.
+> **Nota:** el cuaderno de entrenamiento está en
+> [`modelo_principal/entrenar_modelo_yolo26.ipynb`](modelo_principal/entrenar_modelo_yolo26.ipynb)
+> y su guía de uso en [`modelo_principal/README.md`](modelo_principal/README.md).
+> El cuaderno descarga el dataset desde Roboflow y hace fine-tuning de `yolo26n.pt`;
+> el flujo de abajo resume los mismos pasos y sirve como referencia.
 
 ### 4.1 Instalar dependencias
 
@@ -714,7 +714,10 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 │       ├── requirements.txt
 │       └── README.md
 │
-├── yolo26n_esp32s3_espdl_autocuantizacion_colab.ipynb   # ETAPA 2 (este repo)
+├── modelo_principal/                         # ETAPA 1 (entrenamiento)
+│   ├── entrenar_modelo_yolo26.ipynb          # Cuaderno de fine-tuning de YOLO26n
+│   └── README.md                             # Instrucciones de uso
+├── yolo26n_esp32s3_espdl_autocuantizacion_colab.ipynb   # ETAPA 2 (cuantizacion)
 ├── yolo26n_320_s8_s3_package/              # Salida de la cuantización
 ├── partitions.csv                          # Layout de flash
 ├── sdkconfig.defaults                      # Config de compilación por defecto
