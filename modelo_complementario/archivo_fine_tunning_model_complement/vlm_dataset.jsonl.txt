@@ -1,0 +1,10 @@
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/dia-del-recepcionista.jpg", "text": "Describe la imagen en una pocas palabras."}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/Deteccion_Rostro_Carlos.jpg", "text": "¿Quien aparece en la imagen?"}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/Carlos_Sonriendo.jpg", "text": "Analiza el rostro de la persona que aparece y el gesto que hace"}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/54_Rescue_firemanrescue_54_338.jpg", "text": "¿Qué profesion tiene la persona de la foto?"}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/37_Soccer_soccer_ball_37_299.png", "text": "¿Cuanto jugadores aparecen en la imagen?"}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/25_Soldier_Patrol_Soldier_Patrol_25_487.jpg", "text": "¿En que pais esta el soldado?"}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/21_Festival_Festival_21_414.jpg", "text": "¿Que ambientacion esta en la foto?"}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/18_Concerts_Concerts_18_257.jpg", "text": "¿Quien aparece en la imagen?"}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/9_Press_Conference_Press_Conference_9_60.jpg", "text": "Analiza la foto y describe de que se trata en pocas palabras"}
+{"image_path": "/content/drive/MyDrive/Colab Notebooks (1)/Modelo_complementario/images/2_Demonstration_Protesters_2_467.jpg", "text": "¿En que idioma estan los letreros y pancartas?"}

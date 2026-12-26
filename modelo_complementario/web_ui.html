@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moondream2 local</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --bg-soft: #111a30;
+      --panel: #121b31;
+      --panel-2: #0e1629;
+      --border: #24324f;
+      --border-strong: #34466b;
+      --text: #e9eef9;
+      --muted: #93a4c4;
+      --accent: #5eead4;
+      --accent-strong: #2dd4bf;
+      --accent-ink: #052e2b;
+      --danger: #fca5a5;
+      --danger-bg: #3b1418;
+      --danger-border: #7f1d1d;
+      --warn: #fcd34d;
+      --ok: #86efac;
+      --radius: 16px;
+      --shadow: 0 18px 40px rgba(2, 6, 23, 0.45);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body { margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 500px at 15% -10%, rgba(45, 212, 191, 0.16), transparent 60%),
+        radial-gradient(800px 500px at 100% 0%, rgba(99, 102, 241, 0.14), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      line-height: 1.5;
+      padding: 28px 20px 40px;
+    }
+
+    .page {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 4px 2px 6px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .logo {
+      width: 46px;
+      height: 46px;
+      border-radius: 14px;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 1.25rem;
+      color: var(--accent-ink);
+      background: linear-gradient(135deg, var(--accent), #818cf8);
+      box-shadow: 0 10px 24px rgba(45, 212, 191, 0.28);
+      flex: 0 0 auto;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(1.35rem, 2.4vw, 1.8rem);
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      font-size: 0.83rem;
+      font-weight: 600;
+      max-width: 100%;
+    }
+
+    .pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex: 0 0 auto;
+    }
+
+    .pill.ok { color: var(--ok); border-color: rgba(134, 239, 172, 0.35); }
+    .pill.ok .dot { background: var(--ok); box-shadow: 0 0 0 4px rgba(134, 239, 172, 0.14); }
+    .pill.warn { color: var(--warn); border-color: rgba(252, 211, 77, 0.35); }
+    .pill.warn .dot { background: var(--warn); }
+    .pill.err { color: var(--danger); border-color: var(--danger-border); }
+    .pill.err .dot { background: var(--danger); }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 18px;
+      align-items: stretch;
+    }
+
+    .card {
+      background: linear-gradient(180deg, rgba(18, 27, 49, 0.96), rgba(14, 22, 41, 0.96));
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 1.02rem;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      letter-spacing: -0.01em;
+    }
+
+    .step {
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      display: inline-grid;
+      place-items: center;
+      font-size: 0.78rem;
+      font-weight: 800;
+      color: var(--accent-ink);
+      background: var(--accent);
+      flex: 0 0 auto;
+    }
+
+    /* ---- Dropzone ---- */
+    .dropzone {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 280px;
+      border: 1.5px dashed var(--border-strong);
+      border-radius: 14px;
+      background:
+        radial-gradient(400px 180px at 50% 0%, rgba(94, 234, 212, 0.07), transparent 70%),
+        var(--panel-2);
+      cursor: pointer;
+      padding: 16px;
+      text-align: center;
+      transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .dropzone:hover,
+    .dropzone:focus-visible {
+      border-color: var(--accent);
+      outline: none;
+    }
+
+    .dropzone:focus-visible {
+      box-shadow: 0 0 0 3px rgba(94, 234, 212, 0.25);
+    }
+
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background-color: rgba(94, 234, 212, 0.08);
+      transform: scale(1.005);
+    }
+
+    .dropzone.has-image {
+      border-style: solid;
+      border-color: var(--border-strong);
+      padding: 10px;
+    }
+
+    .drop-icon {
+      width: 42px;
+      height: 42px;
+      margin: 0 auto 10px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: rgba(94, 234, 212, 0.12);
+      color: var(--accent);
+      font-size: 1.35rem;
+      font-weight: 700;
+    }
+
+    .drop-title {
+      margin: 0 0 4px;
+      font-weight: 600;
+      font-size: 0.96rem;
+    }
+
+    .drop-hint {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+
+    #preview-wrap {
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    #preview {
+      max-width: 100%;
+      max-height: 340px;
+      border-radius: 10px;
+      display: block;
+      box-shadow: 0 10px 26px rgba(2, 6, 23, 0.5);
+    }
+
+    .file-meta {
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 0.82rem;
+      text-align: center;
+      word-break: break-all;
+    }
+
+    /* ---- Formulario ---- */
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .field label {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    textarea,
+    input[type="number"] {
+      width: 100%;
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font: inherit;
+      font-size: 0.93rem;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 84px;
+    }
+
+    textarea:focus,
+    input[type="number"]:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(94, 234, 212, 0.16);
+    }
+
+    .params {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      background: rgba(14, 22, 41, 0.55);
+    }
+
+    .params summary {
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--muted);
+      user-select: none;
+    }
+
+    .params summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+      border-radius: 6px;
+    }
+
+    .params[open] summary { margin-bottom: 10px; color: var(--text); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 12px;
+    }
+
+    .grid-2 .field { margin-bottom: 2px; }
+
+    .check {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      margin: 2px 0 14px;
+      font-size: 0.88rem;
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .check input {
+      width: 17px;
+      height: 17px;
+      margin-top: 1px;
+      accent-color: var(--accent-strong);
+      flex: 0 0 auto;
+    }
+
+    .check em {
+      color: var(--muted);
+      font-style: normal;
+      font-size: 0.8rem;
+    }
+
+    .primary {
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 13px 18px;
+      font: inherit;
+      font-weight: 800;
+      font-size: 0.98rem;
+      color: var(--accent-ink);
+      background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+      cursor: pointer;
+      box-shadow: 0 12px 26px rgba(45, 212, 191, 0.22);
+      transition: filter 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+    }
+
+    .primary:hover:not(:disabled) { filter: brightness(1.06); }
+    .primary:active:not(:disabled) { transform: translateY(1px); }
+    .primary:focus-visible { outline: 3px solid rgba(94, 234, 212, 0.4); outline-offset: 2px; }
+
+    .primary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    .primary.loading::after {
+      content: "";
+      display: inline-block;
+      width: 14px;
+      height: 14px;
+      margin-left: 10px;
+      border: 2px solid rgba(5, 46, 43, 0.35);
+      border-top-color: var(--accent-ink);
+      border-radius: 50%;
+      vertical-align: -2px;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .alert {
+      margin-top: 12px;
+      padding: 11px 13px;
+      border-radius: 11px;
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: var(--danger);
+      font-size: 0.88rem;
+      word-break: break-word;
+    }
+
+    /* ---- Resultados ---- */
+    .empty-results {
+      color: var(--muted);
+      font-size: 0.9rem;
+      padding: 18px;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      text-align: center;
+      background: rgba(14, 22, 41, 0.5);
+    }
+
+    .results {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .answer-box {
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 14px 16px;
+      background: var(--panel-2);
+    }
+
+    .answer-box.primary-answer {
+      border-left-color: var(--accent);
+      background:
+        linear-gradient(180deg, rgba(94, 234, 212, 0.06), rgba(14, 22, 41, 0.9));
+    }
+
+    .answer-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      border: 1px solid var(--border-strong);
+      color: var(--muted);
+      background: rgba(15, 23, 42, 0.6);
+    }
+
+    .badge-accent {
+      color: var(--accent-ink);
+      background: var(--accent);
+      border-color: transparent;
+    }
+
+    .time {
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .answer-text {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 1.01rem;
+      line-height: 1.6;
+    }
+
+    .result-meta {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.8rem;
+      overflow-wrap: anywhere;
+    }
+
+    /* ---- API ---- */
+    .api-card p {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    .api-card p:last-child { margin-bottom: 0; }
+
+    .api-card code {
+      color: var(--accent);
+      background: rgba(94, 234, 212, 0.08);
+      padding: 1px 5px;
+      border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      font-size: 0.84em;
+    }
+
+    pre {
+      margin: 0 0 12px;
+      padding: 13px 14px;
+      border-radius: 11px;
+      background: #070c18;
+      border: 1px solid var(--border);
+      overflow-x: auto;
+    }
+
+    pre code {
+      color: #cbd5e1;
+      background: transparent;
+      padding: 0;
+      font-size: 0.82rem;
+      line-height: 1.65;
+      white-space: pre;
+    }
+
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.8rem;
+      padding: 4px 0 0;
+    }
+
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+      body { padding: 18px 12px 30px; }
+      .card { padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">M</div>
+        <div>
+          <h1>Moondream2 local</h1>
+          <p class="subtitle">Inferencia de imagenes con adaptador LoRA &middot; listo para ESP32</p>
+        </div>
+      </div>
+      <div id="status-pill" class="pill" role="status" aria-live="polite" title="Estado del modelo en el servidor">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="status-text">Conectando...</span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="card" aria-labelledby="img-title">
+        <h2 id="img-title"><span class="step" aria-hidden="true">1</span> Imagen</h2>
+        <label id="dropzone" class="dropzone" for="file-input" tabindex="0">
+          <input id="file-input" type="file" accept="image/*" hidden>
+          <div id="drop-empty">
+            <div class="drop-icon" aria-hidden="true">&#8679;</div>
+            <p class="drop-title">Arrastra una imagen aqui o haz clic para elegirla</p>
+            <p class="drop-hint">JPG, PNG, WEBP, BMP o GIF &middot; maximo <span id="max-size-label">20</span> MB &middot; o sueltala con Ctrl+V</p>
+          </div>
+          <div id="preview-wrap" hidden>
+            <img id="preview" alt="Vista previa de la imagen seleccionada">
+          </div>
+        </label>
+        <div id="file-meta" class="file-meta" hidden></div>
+      </section>
+
+      <section class="card" aria-labelledby="prompt-title">
+        <h2 id="prompt-title"><span class="step" aria-hidden="true">2</span> Instrucciones</h2>
+        <div class="field">
+          <label for="prompt">Prompt</label>
+          <textarea id="prompt" rows="3" maxlength="2000" placeholder="Describe la imagen.">Describe la imagen.</textarea>
+        </div>
+
+        <details class="params">
+          <summary>Parametros de generacion</summary>
+          <div class="grid-2">
+            <div class="field">
+              <label for="max-tokens">max_tokens</label>
+              <input id="max-tokens" type="number" min="1" max="512" step="1" value="64" inputmode="numeric">
+            </div>
+            <div class="field">
+              <label for="temperature">temperature</label>
+              <input id="temperature" type="number" min="0" step="0.1" value="0" inputmode="decimal">
+            </div>
+            <div class="field">
+              <label for="top-p">top_p</label>
+              <input id="top-p" type="number" min="0.01" max="1" step="0.05" value="0.3" inputmode="decimal">
+            </div>
+            <div class="field">
+              <label for="seed">seed</label>
+              <input id="seed" type="number" step="1" value="42" inputmode="numeric">
+            </div>
+          </div>
+        </details>
+
+        <label class="check">
+          <input id="compare-base" type="checkbox">
+          <span>Comparar tambien con el modelo base (sin adaptador) <em>&middot; tarda aproximadamente el doble</em></span>
+        </label>
+
+        <button id="run-btn" class="primary" type="button" disabled>Ejecutar inferencia</button>
+        <div id="error-box" class="alert" role="alert" hidden></div>
+      </section>
+    </main>
+
+    <section class="card" aria-labelledby="res-title">
+      <h2 id="res-title"><span class="step" aria-hidden="true">3</span> Resultados</h2>
+      <div id="empty-results" class="empty-results">
+        Aun no hay resultados. Elige una imagen, escribe un prompt y pulsa &quot;Ejecutar inferencia&quot;.
+      </div>
+      <div id="results" class="results" hidden aria-live="polite">
+        <div id="adapter-box" class="answer-box primary-answer">
+          <div class="answer-head">
+            <span id="adapter-label" class="badge badge-accent">Adaptador LoRA</span>
+            <span id="adapter-time" class="time"></span>
+          </div>
+          <p id="adapter-answer" class="answer-text"></p>
+        </div>
+        <div id="base-box" class="answer-box" hidden>
+          <div class="answer-head">
+            <span class="badge">Modelo base (sin adaptador)</span>
+            <span id="base-time" class="time"></span>
+          </div>
+          <p id="base-answer" class="answer-text"></p>
+        </div>
+        <p id="result-meta" class="result-meta"></p>
+      </div>
+    </section>
+
+    <section class="card api-card" aria-labelledby="api-title">
+      <h2 id="api-title">API para el ESP32</h2>
+      <p>
+        El servidor acepta la imagen como bytes crudos (JPEG/PNG) en el cuerpo de la peticion; el prompt
+        y los parametros van por query string:
+      </p>
+      <pre><code>POST http://IP_DEL_PC:8000/api/infer/raw?prompt=Describe%20la%20imagen&amp;max_tokens=64
+Content-Type: image/jpeg
+
+&lt;bytes de la imagen&gt;</code></pre>
+      <p>
+        Respuesta JSON: <code>{"ok": true, "answer": "...", ...}</code>. Para recibir peticiones desde el
+        ESP32 u otro equipo de la red local inicia el servidor con <code>--host 0.0.0.0</code>. Tambien
+        existen <code>POST /api/infer</code> (multipart, con <code>compare_base=true</code> opcional) y
+        <code>GET /api/health</code>.
+      </p>
+    </section>
+
+    <footer>El modelo se carga una sola vez en el servidor y se reutiliza en cada inferencia.</footer>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var $ = function (id) { return document.getElementById(id); };
+      var dropzone = $("dropzone");
+      var fileInput = $("file-input");
+      var preview = $("preview");
+      var previewWrap = $("preview-wrap");
+      var dropEmpty = $("drop-empty");
+      var fileMeta = $("file-meta");
+      var runBtn = $("run-btn");
+      var errorBox = $("error-box");
+      var emptyResults = $("empty-results");
+      var resultsBox = $("results");
+      var adapterBox = $("adapter-box");
+      var adapterLabel = $("adapter-label");
+      var adapterTime = $("adapter-time");
+      var adapterAnswer = $("adapter-answer");
+      var baseBox = $("base-box");
+      var baseTime = $("base-time");
+      var baseAnswer = $("base-answer");
+      var resultMeta = $("result-meta");
+      var statusPill = $("status-pill");
+      var statusText = $("status-text");
+
+      var selectedFile = null;
+      var previewUrl = null;
+      var busy = false;
+      var limits = { maxUploadMb: 20, maxTokensLimit: 512 };
+      var defaultAdapterLabel = "Adaptador LoRA";
+
+      function setStatus(kind, text) {
+        statusPill.className = "pill" + (kind ? " " + kind : "");
+        statusText.textContent = text;
+      }
+
+      function showError(message) {
+        errorBox.textContent = message;
+        errorBox.hidden = false;
+      }
+
+      function hideError() {
+        errorBox.textContent = "";
+        errorBox.hidden = true;
+      }
+
+      function formatDetail(detail, status) {
+        if (!detail) return "Error del servidor (HTTP " + status + ").";
+        if (Array.isArray(detail)) {
+          return detail.map(function (item) {
+            var loc = item && item.loc ? item.loc.slice(-1)[0] : "campo";
+            return loc + ": " + (item && item.msg ? item.msg : JSON.stringify(item));
+          }).join(" | ");
+        }
+        if (typeof detail === "object") return JSON.stringify(detail);
+        return String(detail);
+      }
+
+      function updateRunButton() {
+        runBtn.disabled = busy || !selectedFile;
+      }
+
+      function setBusy(value) {
+        busy = value;
+        runBtn.classList.toggle("loading", value);
+        runBtn.textContent = value ? "Procesando..." : "Ejecutar inferencia";
+        runBtn.setAttribute("aria-busy", value ? "true" : "false");
+        updateRunButton();
+      }
+
+      function clearFile() {
+        selectedFile = null;
+        if (previewUrl) {
+          URL.revokeObjectURL(previewUrl);
+          previewUrl = null;
+        }
+        preview.removeAttribute("src");
+        previewWrap.hidden = true;
+        dropEmpty.hidden = false;
+        dropzone.classList.remove("has-image");
+        fileMeta.hidden = true;
+        fileMeta.textContent = "";
+        updateRunButton();
+      }
+
+      function setFile(file) {
+        hideError();
+        if (!file) return;
+        var typeOk = !file.type || file.type.indexOf("image/") === 0;
+        if (!typeOk) {
+          showError("El archivo seleccionado no parece una imagen.");
+          return;
+        }
+        var maxBytes = limits.maxUploadMb * 1024 * 1024;
+        if (file.size > maxBytes) {
+          showError(
+            "La imagen pesa " + (file.size / 1048576).toFixed(1) + " MB y supera el limite de " +
+            limits.maxUploadMb + " MB."
+          );
+          return;
+        }
+        if (file.size === 0) {
+          showError("El archivo esta vacio.");
+          return;
+        }
+        selectedFile = file;
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = URL.createObjectURL(file);
+        preview.src = previewUrl;
+        preview.alt = "Vista previa de " + file.name;
+        dropEmpty.hidden = true;
+        previewWrap.hidden = false;
+        dropzone.classList.add("has-image");
+        fileMeta.hidden = false;
+        fileMeta.textContent = file.name + " · " + (file.size / 1024).toFixed(0) + " KB";
+        updateRunButton();
+      }
+
+      function renderResult(data, wallSeconds) {
+        resultsBox.hidden = false;
+        emptyResults.hidden = true;
+
+        var adapter = data.adapter;
+        var base = data.base;
+        var hasAdapter = !!(data.adapter_loaded && adapter);
+
+        if (hasAdapter) {
+          adapterBox.hidden = false;
+          adapterLabel.textContent = defaultAdapterLabel;
+          adapterTime.textContent = adapter && adapter.seconds != null
+            ? adapter.seconds.toFixed(2) + " s"
+            : "";
+          adapterAnswer.textContent = (data.answer || "").trim() || "(respuesta vacia)";
+        } else {
+          adapterBox.hidden = false;
+          adapterLabel.textContent = "Modelo base (sin adaptador)";
+          adapterTime.textContent = base && base.seconds != null ? base.seconds.toFixed(2) + " s" : "";
+          adapterAnswer.textContent = (data.answer || "").trim() || "(respuesta vacia)";
+        }
+
+        var showBase = hasAdapter && base && !base.skipped && base.answer != null;
+        baseBox.hidden = !showBase;
+        if (showBase) {
+          baseTime.textContent = base.seconds != null ? base.seconds.toFixed(2) + " s" : "";
+          baseAnswer.textContent = String(base.answer).trim() || "(respuesta vacia)";
+        }
+
+        var parts = [];
+        if (data.image && data.image.width) {
+          parts.push("Imagen " + data.image.width + "x" + data.image.height);
+        }
+        if (data.model) {
+          var dev = data.model.device === "cuda"
+            ? "GPU " + (data.model.gpu_name || "CUDA")
+            : "CPU";
+          parts.push(dev + " · " + data.model.dtype);
+        }
+        if (data.timings && data.timings.total_seconds != null) {
+          parts.push("inferencia " + data.timings.total_seconds.toFixed(2) + " s");
+        }
+        parts.push("total " + Number(wallSeconds).toFixed(2) + " s");
+        resultMeta.textContent = parts.join(" · ");
+
+        if (window.matchMedia && window.matchMedia("(max-width: 860px)").matches) {
+          resultsBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      }
+
+      async function refreshHealth() {
+        try {
+          var res = await fetch("/api/health", { cache: "no-store" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          var h = await res.json();
+          if (h.server) {
+            if (h.server.max_upload_mb) limits.maxUploadMb = h.server.max_upload_mb;
+            if (h.server.max_tokens_limit) limits.maxTokensLimit = h.server.max_tokens_limit;
+            $("max-size-label").textContent = String(limits.maxUploadMb);
+            $("max-tokens").max = String(limits.maxTokensLimit);
+          }
+          defaultAdapterLabel = h.adapter_loaded ? "Adaptador LoRA" : "Modelo base";
+          if (h.loaded) {
+            var dev = h.device === "cuda" ? "GPU " + ((h.gpu && h.gpu.name) || "CUDA") : "CPU";
+            var suffix = h.adapter_loaded ? " · LoRA" : " · solo base";
+            setStatus("ok", dev + " · " + h.dtype + suffix);
+          } else {
+            setStatus("warn", "Cargando modelo...");
+          }
+        } catch (err) {
+          setStatus("err", "Servidor no disponible");
+        }
+      }
+
+      async function runInference() {
+        if (busy) return;
+        hideError();
+        if (!selectedFile) {
+          showError("Selecciona una imagen primero.");
+          return;
+        }
+        var prompt = $("prompt").value.trim();
+        if (!prompt) {
+          showError("El prompt no puede estar vacio.");
+          return;
+        }
+        var maxTokens = parseInt($("max-tokens").value, 10);
+        var temperature = parseFloat($("temperature").value);
+        var topP = parseFloat($("top-p").value);
+        var seed = parseInt($("seed").value, 10);
+
+        if (!Number.isFinite(maxTokens) || maxTokens < 1) {
+          showError("max_tokens debe ser un entero mayor que 0.");
+          return;
+        }
+        if (maxTokens > limits.maxTokensLimit) {
+          showError("max_tokens no puede superar " + limits.maxTokensLimit + " en la interfaz web.");
+          return;
+        }
+        if (!Number.isFinite(temperature) || temperature < 0) {
+          showError("temperature debe ser un numero mayor o igual que 0.");
+          return;
+        }
+        if (!Number.isFinite(topP) || topP <= 0 || topP > 1) {
+          showError("top_p debe estar en el rango (0, 1].");
+          return;
+        }
+        if (!Number.isFinite(seed)) {
+          showError("seed debe ser un entero.");
+          return;
+        }
+
+        var form = new FormData();
+        form.append("image", selectedFile, selectedFile.name);
+        form.append("prompt", prompt);
+        form.append("max_tokens", String(maxTokens));
+        form.append("temperature", String(temperature));
+        form.append("top_p", String(topP));
+        form.append("seed", String(seed));
+        form.append("compare_base", $("compare-base").checked ? "true" : "false");
+
+        setBusy(true);
+        var started = performance.now();
+        try {
+          var res = await fetch("/api/infer", { method: "POST", body: form });
+          var data = null;
+          try { data = await res.json(); } catch (parseErr) { data = null; }
+          if (!res.ok) {
+            throw new Error(formatDetail(data && data.detail, res.status));
+          }
+          renderResult(data, (performance.now() - started) / 1000);
+        } catch (err) {
+          showError(err && err.message ? err.message : String(err));
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      // --- Eventos de archivo ---
+      fileInput.addEventListener("change", function () {
+        var file = fileInput.files && fileInput.files[0];
+        if (file) setFile(file);
+        fileInput.value = "";
+      });
+
+      ["dragenter", "dragover"].forEach(function (name) {
+        dropzone.addEventListener(name, function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          dropzone.classList.add("dragover");
+        });
+      });
+      ["dragleave", "dragend"].forEach(function (name) {
+        dropzone.addEventListener(name, function (ev) {
+          ev.preventDefault();
+          dropzone.classList.remove("dragover");
+        });
+      });
+      dropzone.addEventListener("drop", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        dropzone.classList.remove("dragover");
+        var dt = ev.dataTransfer;
+        if (dt && dt.files && dt.files.length) setFile(dt.files[0]);
+      });
+      dropzone.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          fileInput.click();
+        }
+      });
+
+      // Evitar que el navegador abra archivos soltados fuera de la zona.
+      ["dragover", "drop"].forEach(function (name) {
+        window.addEventListener(name, function (ev) { ev.preventDefault(); });
+      });
+
+      // Pegar imagen con Ctrl+V.
+      window.addEventListener("paste", function (ev) {
+        var items = ev.clipboardData && ev.clipboardData.items;
+        if (!items) return;
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].type && items[i].type.indexOf("image/") === 0) {
+            var file = items[i].getAsFile();
+            if (file) {
+              setFile(file);
+              ev.preventDefault();
+              break;
+            }
+          }
+        }
+      });
+
+      runBtn.addEventListener("click", runInference);
+      $("prompt").addEventListener("keydown", function (ev) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          runInference();
+        }
+      });
+
+      refreshHealth();
+      setInterval(refreshHealth, 10000);
+      updateRunButton();
+    })();
+  </script>
+</body>
+</html>

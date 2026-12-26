@@ -1,0 +1,12 @@
+# Caches de Python / notebook
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Adaptador entrenado y salidas locales del notebook (no versionar artefactos grandes).
+# Si quieres versionar el adaptador, comenta o borra las lineas de moondream2_qlora/
+# y moondream2_qlora.zip (y Modelos/ si el ZIP vive dentro del notebook).
+moondream2_qlora/
+moondream2_qlora.zip
+Modelos/
