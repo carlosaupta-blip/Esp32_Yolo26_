@@ -574,6 +574,10 @@ Endpoints del panel:
 
 ## 8. Verificar que funciona
 
+> Guía completa de pruebas, checklist y método de depuración:
+> [`GUIA_PRUEBAS.md`](GUIA_PRUEBAS.md).
+> Prueba automática de humo de endpoints: `.\tools\smoke_test.ps1 -DeviceIp <IP>`.
+
 ### 8.1 En el log serie
 
 Al arrancar deberías ver, en este orden:
@@ -825,6 +829,9 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 │   └── README.md                             # Instrucciones de uso
 ├── yolo26n_esp32s3_espdl_autocuantizacion_colab.ipynb   # ETAPA 2 (cuantizacion)
 ├── yolo26n_320_s8_s3_package/              # Salida de la cuantización
+├── GUIA_PRUEBAS.md                           # Checklist de pruebas, depuracion y criterios de cierre
+├── tools/
+│   └── smoke_test.ps1                        # Prueba de humo de endpoints ESP32 + Moondream2
 ├── partitions.csv                          # Layout de flash
 ├── sdkconfig.defaults                      # Config de compilación por defecto
 └── main/components/                        # Dependencias descargadas
