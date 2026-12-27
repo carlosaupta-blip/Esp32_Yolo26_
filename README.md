@@ -525,12 +525,18 @@ Endpoints del panel:
   `status` (`connected` / `disconnected` / `unconfigured`).
 - `POST /api/server`: guarda `{ "host": "...", "port": 8000, "use_tls": false }`.
   Responde con el estado actualizado o `400`/`500` con `{"ok": false, "error": "..."}`.
+- `GET /api/threshold`: devuelve los umbrales en uso por el firmware
+  (`{"threshold": 0.10, "moondream_threshold": 0.50}`). El panel lo consulta al
+  abrir para sincronizar los sliders con los valores reales.
 - `POST /api/threshold`: acepta `{"threshold": 0.25}` (umbral de visualización YOLO) y
   `{"moondream_threshold": 0.50}` (umbral de envío a Moondream2), ambos en `[0.01, 1.0]`.
 - `GET /api/moondream`: devuelve la última respuesta válida de Moondream2. Si no hay
   ninguna responde `{"valid": false}`; si la hay incluye `answer`, `score`, el bounding
   box en coordenadas originales (`x`, `y`, `w`, `h`), `orig_width`, `orig_height`,
   `timestamp_ms` y `age_ms` (antigüedad de la respuesta).
+- `POST /api/wifi`: guarda la configuración WiFi. Valida que el cuerpo sea JSON con
+  `ssid` (texto no vacío) y responde `400` con mensaje si falta o es inválido, sin
+  tumbar el servidor; los arrays de IP estática se validan octeto por octeto.
 
 **Envío de frames a Moondream2 (Paso 2):**
 

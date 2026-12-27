@@ -42,9 +42,8 @@ inicio); si algo falla, corregir la causa sin introducir esperas nuevas.
 
 - [ ] `git status` muestra solo los cambios que se van a probar.
 - [ ] `node --check main\www\script.js` sin errores (si el panel cambió).
-- [ ] `idf.py build` termina en `Project build complete`.
-- [ ] El único warning conocido es `unused variable 'ret'` en
-      `threshold_post_handler` (`web_server.c`); cualquier otro warning se revisa.
+- [ ] `idf.py build` termina en `Project build complete` sin errores ni warnings en
+      el componente `main` (avisos internos de componentes de ESP-IDF no cuentan).
 - [ ] El binario cabe en la partición de app (`Esp32_Yolo26_.bin` con margen libre).
 - [ ] Si cambió `main/www/`, se regeneró `build/spiffs.bin` (lo hace `idf.py build`)
       y se va a flashear; no basta con recargar el navegador.
@@ -97,6 +96,7 @@ Comprueba:
 |---|---|
 | `GET /` y `GET /config` | Panel y formulario de servidor externo servidos (HTTP 200 y HTML esperado). |
 | `GET /api/metrics` | JSON válido con `free_heap_kb`, `free_psram_kb`, `uptime_s`. |
+| `GET /api/threshold` | Umbrales actuales en `[0.01, 1.0]` (`threshold`, `moondream_threshold`). |
 | `GET /api/server` | JSON con `connected`, `status`, `configured`, `host`, `port`, `use_tls`. |
 | `GET /api/detections` | JSON con `detections`, `orig_width`, `orig_height`. |
 | `GET /api/moondream` | JSON con `valid`; si `valid=true`, `answer` y bounding box. |
@@ -130,8 +130,10 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
       `ESP32_CAM` / `123456789` en `192.168.4.1`.
 - [ ] El arranque no se queda esperando la cámara de forma indefinida.
 - [ ] Tras reiniciar, se conservan WiFi, configuración de cámara y servidor externo
-      (NVS); los umbrales **no** se persisten (YOLO vuelve a `0.10` en firmware,
-      Moondream2 a `0.50`).
+      (NVS); los umbrales **no** se persisten (YOLO vuelve a `0.10` y Moondream2 a
+      `0.50`, y el panel sincroniza los sliders al abrir con `GET /api/threshold`).
+- [ ] Un `POST /api/wifi` con JSON inválido o sin `ssid` responde `400` y la placa
+      sigue operativa (no se reinicia).
 
 ### 5.2 Panel y HUD
 
@@ -155,8 +157,8 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
       `{"threshold": ...}`), aparecen/desaparecen cajas y el log muestra
       `Umbral de confianza YOLO actualizado dinámicamente`.
 - [ ] Al tapar el rostro o detener el stream, las cajas desaparecen.
-- [ ] Nota: el firmware arranca con `yolo_threshold = 0.10` aunque el HTML muestre
-      `0.25` hasta que se mueve el slider (comportamiento preexistente).
+- [ ] Al abrir el panel, los sliders muestran los valores reales del firmware
+      (`GET /api/threshold`, p. ej. YOLO en `0.10`), no un valor fijo del HTML.
 
 ### 5.5 Servidor externo (configuración y health check)
 
@@ -215,7 +217,9 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
       estable y no se reinicia (los frames no se encolan y `main.c` libera
       `frame.buf`; la tarea de subida libera cualquier JPEG que reciba sin conexión).
 - [ ] Consumos fijos esperados: buffer de respuesta de 8 KB en PSRAM, stack de
-      tarea de 8 KB y cola de profundidad 2. No crecen con el tiempo.
+      tarea de 8 KB y cola de profundidad 2. No crecen con el tiempo. Si falla la
+      reserva de esos 8 KB, la tarea sigue drenando y liberando la cola (reintenta
+      reservar el buffer en cada evento).
 - [ ] Capturar el log serie durante la prueba: no deben aparecer `Reinicio anterior:
       panic/WDT/BROWNOUT` ni errores de `malloc`/`LoadProhibited`.
 

@@ -13,18 +13,8 @@ function initCameraPage() {
   const overlayCanvas = document.getElementById('overlay-canvas');
   const ctx = overlayCanvas.getContext('2d');
 
-  function resizeCanvas() {
-    const rect = camView.getBoundingClientRect();
-    overlayCanvas.width = rect.width || 640;
-    overlayCanvas.height = rect.height || 480;
-    console.log('📐 Canvas redimensionado:', overlayCanvas.width, 'x', overlayCanvas.height);
-  }
-
-  window.addEventListener('resize', resizeCanvas);
-  camView.addEventListener('load', () => {
-    console.log('🖼️ Imagen cargada');
-    resizeCanvas();
-  });
+  // El canvas, sus listeners y resizeCanvas() se definen una sola vez mas abajo
+  // (antes habia una segunda definicion de resizeCanvas que sobrescribia a esta).
 
   btnStream.addEventListener('click', () => {
     if (!streamActive) {
@@ -90,6 +80,32 @@ function initCameraPage() {
       });
     }, 200);
   });
+
+  // Cargar los umbrales reales del firmware (p. ej. yolo_threshold arranca en
+  // 0.10) para que los sliders no muestren un valor distinto del aplicado.
+  function applyThresholdValue(slider, label, value) {
+    const min = parseFloat(slider.min);
+    const max = parseFloat(slider.max);
+    const clamped = Math.min(max, Math.max(min, value));
+    slider.value = clamped.toFixed(2);
+    label.textContent = clamped.toFixed(2);
+  }
+
+  async function loadThresholds() {
+    try {
+      const r = await fetch('/api/threshold');
+      if (!r.ok) return;
+      const d = await r.json();
+      if (typeof d.threshold === 'number') {
+        applyThresholdValue(thresholdSlider, thresholdLabel, d.threshold);
+      }
+      if (typeof d.moondream_threshold === 'number') {
+        applyThresholdValue(moondreamThresholdSlider, moondreamThresholdLabel, d.moondream_threshold);
+      }
+    } catch (e) { /* silencioso */ }
+  }
+
+  loadThresholds();
 
   const panelToggle = document.getElementById('cam-panel-toggle');
   const panel = document.getElementById('cam-panel');
@@ -195,8 +211,9 @@ function resizeCanvas() {
   console.log('📐 Canvas alineado y redimensionado perfectamente:', rect.width, 'x', rect.height);
 }
 
-window.addEventListener('resize', resizeCanvas);
+  window.addEventListener('resize', resizeCanvas);
 camView.addEventListener('load', () => {
+  console.log('🖼️ Imagen cargada');
   resizeCanvas();
 });
 

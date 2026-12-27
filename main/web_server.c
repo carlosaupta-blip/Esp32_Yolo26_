@@ -51,6 +51,29 @@ static esp_err_t send_file(httpd_req_t *req, const char *path, const char *mime_
     return res;
 }
 
+static esp_err_t threshold_get_handler(httpd_req_t *req) {
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    // Valores reales en uso por el firmware; el panel los carga al abrir para
+    // que los sliders no muestren un valor distinto del que aplica el ESP32.
+    cJSON_AddNumberToObject(root, "threshold", (double)yolo_threshold);
+    cJSON_AddNumberToObject(root, "moondream_threshold", (double)moondream_threshold);
+
+    char *str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!str) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, str);
+    cJSON_free(str);
+    return ESP_OK;
+}
+
 static esp_err_t threshold_post_handler(httpd_req_t *req) {
     // BUG ARREGLADO: el buffer era char buf[5] y la guarda era
     // `if (remaining >= sizeof(buf))` -> HTTP 400. Eso rechazaba SIEMPRE: el
@@ -59,7 +82,7 @@ static esp_err_t threshold_post_handler(httpd_req_t *req) {
     // registrado y el control existir, pero era inalcanzable. 64 B sobran de
     // sobra para el cuerpo mas largo que genera el slider.
     char buf[64];
-    int ret, remaining = req->content_len;
+    int remaining = req->content_len;
 
     if (remaining <= 0 || remaining >= (int)sizeof(buf)) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Contenido JSON demasiado largo");
@@ -216,42 +239,63 @@ static esp_err_t metrics_get_handler(httpd_req_t *req) {
 /* ---------------------------------------------------------------------
  * POST /api/wifi
  * ------------------------------------------------------------------- */
+/* Convierte un array JSON [b0, b1, b2, b3] en IPv4 big-endian. Devuelve 0 si
+ * el array falta o tiene elementos invalidos (antes se leian sin comprobar y
+ * un JSON malformado podia desreferenciar NULL y tumbar el ESP32). */
+static uint32_t parse_ipv4_array(cJSON *arr) {
+    if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) != 4) return 0;
+    uint32_t value = 0;
+    for (int i = 0; i < 4; i++) {
+        cJSON *item = cJSON_GetArrayItem(arr, i);
+        if (!cJSON_IsNumber(item)) return 0;
+        int octet = item->valueint;
+        if (octet < 0 || octet > 255) return 0;
+        value |= (uint32_t)octet << (24 - 8 * i);
+    }
+    return value;
+}
+
 static esp_err_t wifi_api_post_handler(httpd_req_t *req) {
     char content[256];
-    int received = httpd_req_recv(req, content, sizeof(content)-1);
-    if (received <= 0) return ESP_FAIL;
+    int remaining = req->content_len;
+    if (remaining <= 0 || remaining >= (int)sizeof(content)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Contenido JSON invalido o demasiado largo");
+        return ESP_FAIL;
+    }
+    int received = 0;
+    while (received < remaining) {
+        int r = httpd_req_recv(req, content + received, remaining - received);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No se recibio el cuerpo de la peticion");
+            return ESP_FAIL;
+        }
+        received += r;
+    }
     content[received] = 0;
 
     cJSON *json = cJSON_Parse(content);
-    if (!json) return ESP_FAIL;
+    if (!json) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "JSON invalido");
+        return ESP_FAIL;
+    }
 
-    const char *ssid = cJSON_GetObjectItem(json, "ssid")->valuestring;
-    const char *pass = cJSON_GetObjectItem(json, "password")->valuestring;
-    bool dhcp = cJSON_IsTrue(cJSON_GetObjectItem(json, "use_dhcp"));
+    cJSON *ssid_item = cJSON_GetObjectItemCaseSensitive(json, "ssid");
+    cJSON *pass_item = cJSON_GetObjectItemCaseSensitive(json, "password");
+    if (!cJSON_IsString(ssid_item) || !ssid_item->valuestring || ssid_item->valuestring[0] == '\0') {
+        cJSON_Delete(json);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Se requiere ssid (texto no vacio)");
+        return ESP_FAIL;
+    }
+    const char *ssid = ssid_item->valuestring;
+    const char *pass = (cJSON_IsString(pass_item) && pass_item->valuestring) ? pass_item->valuestring : "";
+    bool dhcp = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "use_dhcp"));
 
     uint32_t ip = 0, gw = 0, nm = 0;
     if (!dhcp) {
-        cJSON *ip_arr = cJSON_GetObjectItem(json, "static_ip");
-        if (cJSON_IsArray(ip_arr) && cJSON_GetArraySize(ip_arr) == 4) {
-            ip = (uint32_t)cJSON_GetArrayItem(ip_arr,0)->valueint << 24 |
-                 (uint32_t)cJSON_GetArrayItem(ip_arr,1)->valueint << 16 |
-                 (uint32_t)cJSON_GetArrayItem(ip_arr,2)->valueint << 8  |
-                 (uint32_t)cJSON_GetArrayItem(ip_arr,3)->valueint;
-        }
-        cJSON *gw_arr = cJSON_GetObjectItem(json, "static_gw");
-        if (cJSON_IsArray(gw_arr) && cJSON_GetArraySize(gw_arr) == 4) {
-            gw = (uint32_t)cJSON_GetArrayItem(gw_arr,0)->valueint << 24 |
-                 (uint32_t)cJSON_GetArrayItem(gw_arr,1)->valueint << 16 |
-                 (uint32_t)cJSON_GetArrayItem(gw_arr,2)->valueint << 8  |
-                 (uint32_t)cJSON_GetArrayItem(gw_arr,3)->valueint;
-        }
-        cJSON *nm_arr = cJSON_GetObjectItem(json, "static_nm");
-        if (cJSON_IsArray(nm_arr) && cJSON_GetArraySize(nm_arr) == 4) {
-            nm = (uint32_t)cJSON_GetArrayItem(nm_arr,0)->valueint << 24 |
-                 (uint32_t)cJSON_GetArrayItem(nm_arr,1)->valueint << 16 |
-                 (uint32_t)cJSON_GetArrayItem(nm_arr,2)->valueint << 8  |
-                 (uint32_t)cJSON_GetArrayItem(nm_arr,3)->valueint;
-        }
+        ip = parse_ipv4_array(cJSON_GetObjectItemCaseSensitive(json, "static_ip"));
+        gw = parse_ipv4_array(cJSON_GetObjectItemCaseSensitive(json, "static_gw"));
+        nm = parse_ipv4_array(cJSON_GetObjectItemCaseSensitive(json, "static_nm"));
     }
 
     config_store_set_wifi(ssid, pass, dhcp, ip, gw, nm);
@@ -448,6 +492,7 @@ esp_err_t web_server_start(void) {
     uri.uri = "/api/camera";  uri.method = HTTP_POST; uri.handler = camera_api_post_handler; httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/capture"; uri.method = HTTP_GET;  uri.handler = capture_get_handler;     httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/stream";  uri.method = HTTP_GET;  uri.handler = mjpeg_stream_handler;    httpd_register_uri_handler(server, &uri);
+    uri.uri = "/api/threshold"; uri.method = HTTP_GET;  uri.handler = threshold_get_handler;  httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/threshold"; uri.method = HTTP_POST; uri.handler = threshold_post_handler; httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/metrics"; uri.method = HTTP_GET;  uri.handler = metrics_get_handler;     httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/wifi";    uri.method = HTTP_POST; uri.handler = wifi_api_post_handler;   httpd_register_uri_handler(server, &uri);

@@ -124,6 +124,17 @@ try {
     Write-Check $false 'GET /api/metrics' $_.Exception.Message
 }
 
+# --- Umbrales actuales ---
+try {
+    $j = (Get-UrlBytes -Url ($base + '/api/threshold') -Timeout $TimeoutSec).Text | ConvertFrom-Json
+    $ok = ($j.threshold -ge 0.01) -and ($j.threshold -le 1.0) -and `
+          ($j.moondream_threshold -ge 0.01) -and ($j.moondream_threshold -le 1.0)
+    Write-Check $ok 'GET /api/threshold' `
+        ("threshold={0}, moondream_threshold={1}" -f $j.threshold, $j.moondream_threshold)
+} catch {
+    Write-Check $false 'GET /api/threshold' $_.Exception.Message
+}
+
 # --- Estado del servidor externo ---
 try {
     $j = (Get-UrlBytes -Url ($base + '/api/server') -Timeout $TimeoutSec).Text | ConvertFrom-Json

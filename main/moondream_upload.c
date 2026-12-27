@@ -172,9 +172,10 @@ static void moondream_upload_task(void *arg) {
     };
     if (!rb.buf) rb.buf = malloc(MOONDREAM_RESP_BUF_SIZE);
     if (!rb.buf) {
-        ESP_LOGE(TAG, "Sin memoria para el buffer de respuesta de Moondream2");
-        vTaskDelete(NULL);
-        return;
+        // No se elimina la tarea: sigue drenando la cola y liberando los frames
+        // si no hay memoria para la respuesta, y reintenta reservar el buffer en
+        // cada evento para no dejar la cola sin consumidor.
+        ESP_LOGE(TAG, "Sin memoria para el buffer de respuesta de Moondream2; se reintentara y se descartaran frames");
     }
 
     ESP_LOGI(TAG, "Tarea de subida a Moondream2 lista (umbral %.2f)", moondream_threshold);
@@ -182,6 +183,22 @@ static void moondream_upload_task(void *arg) {
     moondream_event_t ev;
     while (1) {
         if (xQueueReceive(s_queue, &ev, portMAX_DELAY) != pdTRUE) continue;
+
+        if (!rb.buf) {
+            rb.buf = heap_caps_malloc(MOONDREAM_RESP_BUF_SIZE, MALLOC_CAP_SPIRAM);
+            if (!rb.buf) rb.buf = malloc(MOONDREAM_RESP_BUF_SIZE);
+            if (rb.buf) {
+                rb.len = 0;
+                rb.overflow = false;
+                ESP_LOGI(TAG, "Buffer de respuesta de Moondream2 reservado tras reintento");
+            }
+        }
+        if (!rb.buf) {
+            // Sin buffer de respuesta no se puede subir; se libera el JPEG para
+            // no retener la cola ni agotar la memoria.
+            free(ev.jpeg);
+            continue;
+        }
 
         server_config_t cfg;
         bool connected = false;
