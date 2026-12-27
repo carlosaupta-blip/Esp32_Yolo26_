@@ -23,7 +23,7 @@ etapa 3 (cuantización) y la etapa 4 (firmware) son las que están en este repo.
 9. [Números de referencia medidos](#9-números-de-referencia-medidos)
 10. [Problemas frecuentes](#10-problemas-frecuentes)
 11. [Estructura del repositorio](#11-estructura-del-repositorio)
-12. [Ideas futuras (no implementadas)](#12-ideas-futuras-no-implementadas)
+12. [Ideas futuras (implementación parcial)](#12-ideas-futuras-implementación-parcial)
 13. [Referencias](#13-referencias)
 
 ---
@@ -475,9 +475,14 @@ CP210x/CH340 según tu cable.
 | Stream MJPEG | `http://<IP-DE-TU-PLACA>:81/stream` |
 | Detecciones (JSON) | `http://<IP-DE-TU-PLACA>/api/detections` |
 | Métricas | `http://<IP-DE-TU-PLACA>/api/metrics` |
+| Servidor externo (config/estado) | `http://<IP-DE-TU-PLACA>/api/server` |
 
 Si no hay credenciales WiFi guardadas, la placa arranca un **punto de acceso**:
 SSID `ESP32_CAM`, contraseña `123456789`. Conéctate a él y entra a `192.168.4.1`.
+
+Si hay credenciales guardadas, al encender la placa se intenta conectar durante un
+máximo de **2 minutos**: 4 intentos espaciados 30 s (inicio en t = 0, 30, 60 y 90 s,
+con hasta 30 s de espera por intento). Si no conecta, pasa al modo AP de respaldo.
 
 ### 7.4 Configuración por NVS
 
@@ -486,6 +491,43 @@ La página `/config` guarda la configuración en NVS (no volátil). Cambios rele
 - Credenciales WiFi (SSID, contraseña, DHCP o IP estática).
 - Parámetros de cámara que se guardan: brillo, contraste, saturación, WB, nitidez,
   denoise, etc.
+- Servidor externo (Moondream2): host (IP de la LAN o DNS de internet), puerto y si
+  usa HTTPS. Se guarda en el namespace NVS `server_ext` y se aplica al guardar, sin
+  necesidad de reiniciar.
+
+### 7.5 Servidor externo (Moondream2)
+
+En `/config`, la sección **Servidor externo (Moondream2)** permite configurar:
+
+- **Host**: IPv4 de la LAN (p. ej. `192.168.1.50`) o nombre DNS (p. ej.
+  `moondream.midominio.com`), sin `http://` ni puerto.
+- **Puerto**: por defecto `8000` (el que usa `modelo_complementario/web_moondream2.py`).
+- **Usar HTTPS (TLS)**: desmarcado para HTTP plano local; marcado para HTTPS con el
+  bundle de certificados ya compilado en el firmware.
+
+El firmware guarda la configuración y comprueba la disponibilidad del servidor con
+`GET /api/health` mediante `esp_http_client`:
+
+- Una comprobación al arrancar y otra inmediata al guardar la configuración.
+- Después, una comprobación **cada 60 s** (no usa ping ICMP).
+- Se considera **conectado** solo si la respuesta es HTTP 200 y el JSON indica
+  `loaded: true` y `status: "ok"`. Mientras el modelo está cargando
+  (`loaded: false`, `status: "loading"`) o no hay respuesta, el estado es
+  **desconectado**.
+- El HUD del panel muestra `Moondream2: Conectado` en verde o `Desconectado` en gris.
+- Para que el servidor sea accesible desde la LAN, `web_moondream2.py` debe arrancarse
+  con `--host 0.0.0.0`.
+
+Endpoints del panel:
+
+- `GET /api/server`: devuelve `configured`, `host`, `port`, `use_tls`, `connected` y
+  `status` (`connected` / `disconnected` / `unconfigured`).
+- `POST /api/server`: guarda `{ "host": "...", "port": 8000, "use_tls": false }`.
+  Responde con el estado actualizado o `400`/`500` con `{"ok": false, "error": "..."}`.
+
+> **Alcance actual:** esta parte solo configura el servidor y muestra su estado de
+> conexión. El envío de frames JPEG y el dibujo de la respuesta `answer` se abordan en
+> los pasos siguientes.
 
 ---
 
@@ -501,6 +543,7 @@ I (xxxx) main: Reinicio anterior: encendido
 W (xxxx) wifi: -> wifi_manager_init
 W (xxxx) wifi: -> wifi_manager_start
 I (xxxx) CAM: Cámara inicializada correctamente (driver v2.1.7)
+I (xxxx) server: Cliente de servidor externo iniciado (health cada 60 s)
 W (xxxx) httpd: Servidor HTTP iniciado en puerto 80
 I (xxxx) stream_srv: Servidor de streaming MJPEG en puerto 81
 I (xxxx) YOLO_BRIDGE: Modelo embebido: 2920048 bytes (2.79 MiB)
@@ -538,6 +581,10 @@ es el que crees, o el reloj de CPU está mal configurado.
 3. Mueve el **slider de umbral** y observa cómo aparecen y desaparecen cajas. Este
    control es el que decide cuántas detecciones se consideran reales.
 4. Los sliders de cámara (brillo, contraste, WB…) aplican en vivo.
+5. En el HUD, `Moondream2: Conectado` (verde) indica que `GET /api/health` respondió con
+   el modelo cargado; `Desconectado` (gris) indica servidor no configurado, sin
+   respuesta o aún cargando. El estado se comprueba cada 60 s y el panel lo consulta
+   cada 3 s.
 
 ---
 
@@ -694,11 +741,12 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 │   ├── yolo_bridge.cpp                    # Puente C++: dl::Model + procesador YOLO26
 │   ├── yolo_bridge.h                      # Contrato y documentación de la API
 │   ├── camera.c / .h                      # Configuración OV2640 (pines, XCLK, JPEG)
-│   ├── web_server.c                       # Panel, /api/camera, /api/threshold, etc.
+│   ├── web_server.c                       # Panel, /api/camera, /api/threshold, /api/server, etc.
 │   ├── stream_server.c                    # Stream MJPEG en puerto 81
 │   ├── mjpeg_stream.c                     # Handler MJPEG alternativo
-│   ├── wifi_manager.c                     # Conexión STA + fallback AP
+│   ├── wifi_manager.c                     # Conexión STA (4 intentos/2 min) + fallback AP
 │   ├── config_store.c / .h                # Configuración persistente en NVS
+│   ├── server_client.c / .h               # Config servidor externo + health check /api/health
 │   ├── led_ctrl.c / .h                    # LED de flash
 │   ├── metrics.c / .h                     # JSON de métricas del sistema
 │   ├── yolo_frame.h                       # Estructura del frame encolado
@@ -731,14 +779,15 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 | `yolo_bridge.cpp` | Cargar el `.espdl`, correr el pre/post-procesado oficial de ESP-DL, mapear el letterbox inverso. |
 | `main.c` | Orquestación: cola de frames, temporización, estado de detecciones, JSON. |
 | `camera.c` | Sensor OV2640: pines, XCLK, formato JPEG, parámetros en vivo. |
-| `web_server.c` | Panel web y API de control. |
+| `web_server.c` | Panel web y API de control (incluye `/api/server`). |
 | `stream_server.c` | Servidor MJPEG dedicado (puerto 81) para no competir con el panel. |
+| `server_client.c` | Configuración NVS del servidor externo y health check cada 60 s. |
 
 ---
 
-## 12. Ideas futuras (no implementadas)
+## 12. Ideas futuras (implementación parcial)
 
-Estas ideas se evaluaron y **se decidió NO implementarlas todavía**. Se documentan
+Estas ideas se evaluaron y se van implementando por pasos aislados. Se documentan
 porque el análisis sigue siendo válido.
 
 ### Enviar el frame a un servidor externo cuando hay detección
@@ -746,11 +795,19 @@ porque el análisis sigue siendo válido.
 **Idea:** cuando YOLO26 detecte un rostro, enviar ese frame a un servidor remoto para que
 otro modelo lo clasifique y devuelva contexto (identidad, expresion, edad, etc.).
 
-**Estado:** viable, complejidad media-baja. Requiere definir servidor, coste y protocolo.
+**Estado:** **Paso 1 implementado** (configuración del servidor en NVS + health check
+`/api/health` cada 60 s + indicador verde/gris en el HUD). Siguen pendientes:
 
-**Lo que ya existe y se reutilizaría:**
+1. El envío del frame JPEG al servidor con un umbral configurable independiente del
+   umbral de visualización YOLO (Paso 2).
+2. Parsear el campo `answer` de la respuesta y dibujarlo junto al bounding box,
+   limpiándolo cuando no haya detección o el objeto salga de pantalla (Paso 3).
 
-- `esp_http_client` está disponible en ESP-IDF.
+**Lo que ya existe y se reutiliza:**
+
+- `esp_http_client` y el CA bundle de mbedTLS ya están enlazados en el firmware.
+- `server_client.c` guarda la configuración del servidor y mantiene el estado de
+  conexión en NVS/tarea de health check.
 - mbedTLS con el CA bundle completo ya está compilado
   (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y`), así que **HTTPS no requiere
   configuración extra**.
@@ -767,13 +824,14 @@ detecciones/segundo:
 Es un **~2%** del tráfico actual. La idea de "solo cuando hay detección" es
 prácticamente gratis.
 
-**Las piezas faltantes (3, ~150 líneas):**
+**Piezas faltantes del envío (Paso 2):**
 
 1. Una cola `detect_event_queue` de profundidad 1-2 con el JPEG + metadatos. Se encola
    *después* de la inferencia, solo si hubo detección.
-2. Una tarea de upload con `esp_http_client`, en **prioridad baja**, que drena la cola.
-   Nunca debe bloquear la inferencia.
-3. Configuración (URL, token, timeout) en `config_store`.
+2. Una tarea de upload con `esp_http_client`, en **prioridad baja**, que drena la cola
+   hacia `POST /api/infer/raw?prompt=...`. Nunca debe bloquear la inferencia.
+3. El umbral de envío independiente del umbral de visualización YOLO, configurable
+   desde el panel.
 
 **Riesgos y mitigaciones:**
 

@@ -12,6 +12,7 @@
 #include "esp_spiffs.h"
 #include "config_store.h"
 #include "wifi_manager.h"
+#include "server_client.h"
 #include "camera.h"
 #include "led_ctrl.h"
 #include "web_server.h"
@@ -343,6 +344,9 @@ void app_main(void) {
     ESP_ERROR_CHECK(wifi_manager_start());
     ESP_ERROR_CHECK(camera_init());
     ESP_ERROR_CHECK(led_init());
+
+    // Iniciar cliente del servidor externo (health check cada 60 s)
+    ESP_ERROR_CHECK(server_client_init());
 
     // Iniciar servidor web (puerto 80)
     ESP_ERROR_CHECK(web_server_start());

@@ -4,6 +4,7 @@
 #include "led_ctrl.h"
 #include "metrics.h"
 #include "config_store.h"
+#include "server_client.h"
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_spiffs.h"
@@ -248,6 +249,123 @@ static esp_err_t wifi_api_post_handler(httpd_req_t *req) {
 }
 
 /* ---------------------------------------------------------------------
+ * GET /api/server
+ * POST /api/server
+ * Configuracion y estado del servidor externo (Moondream2).
+ * ------------------------------------------------------------------- */
+static esp_err_t server_send_error(httpd_req_t *req, const char *status, const char *message) {
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    cJSON_AddBoolToObject(root, "ok", false);
+    cJSON_AddStringToObject(root, "error", message);
+    char *str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!str) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, str);
+    cJSON_free(str);
+    return ESP_OK;
+}
+
+static esp_err_t server_send_state(httpd_req_t *req, bool include_ok) {
+    server_config_t cfg;
+    bool connected = false;
+    server_client_get_state(&cfg, &connected);
+    bool configured = cfg.host[0] != '\0';
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    if (include_ok) cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddBoolToObject(root, "configured", configured);
+    cJSON_AddStringToObject(root, "host", cfg.host);
+    cJSON_AddNumberToObject(root, "port", cfg.port);
+    cJSON_AddBoolToObject(root, "use_tls", cfg.use_tls);
+    cJSON_AddBoolToObject(root, "connected", connected);
+    cJSON_AddStringToObject(root, "status",
+                            !configured ? "unconfigured" : (connected ? "connected" : "disconnected"));
+
+    char *str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!str) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, str);
+    cJSON_free(str);
+    return ESP_OK;
+}
+
+static esp_err_t server_api_get_handler(httpd_req_t *req) {
+    return server_send_state(req, false);
+}
+
+static esp_err_t server_api_post_handler(httpd_req_t *req) {
+    char content[512];
+    int remaining = req->content_len;
+    if (remaining <= 0 || remaining >= (int)sizeof(content)) {
+        return server_send_error(req, "400 Bad Request", "Contenido JSON invalido o demasiado largo");
+    }
+    int received = 0;
+    while (received < remaining) {
+        int r = httpd_req_recv(req, content + received, remaining - received);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) {
+            return server_send_error(req, "400 Bad Request", "No se recibio el cuerpo de la peticion");
+        }
+        received += r;
+    }
+    content[received] = '\0';
+
+    cJSON *json = cJSON_Parse(content);
+    if (!json) {
+        return server_send_error(req, "400 Bad Request", "JSON invalido");
+    }
+
+    cJSON *host_item = cJSON_GetObjectItemCaseSensitive(json, "host");
+    cJSON *port_item = cJSON_GetObjectItemCaseSensitive(json, "port");
+    cJSON *tls_item = cJSON_GetObjectItemCaseSensitive(json, "use_tls");
+    if (!cJSON_IsString(host_item) || !host_item->valuestring || !cJSON_IsNumber(port_item)) {
+        cJSON_Delete(json);
+        return server_send_error(req, "400 Bad Request", "Se requieren host (texto) y port (numero)");
+    }
+    int port = port_item->valueint;
+    if (port < 1 || port > 65535 || port_item->valuedouble != (double)port) {
+        cJSON_Delete(json);
+        return server_send_error(req, "400 Bad Request", "El puerto debe ser un entero entre 1 y 65535");
+    }
+    bool use_tls = cJSON_IsTrue(tls_item);
+
+    const char *host_arg = host_item->valuestring;
+    esp_err_t err = server_client_set_config(host_arg, (uint16_t)port, use_tls);
+    if (err == ESP_ERR_INVALID_ARG) {
+        cJSON_Delete(json);
+        return server_send_error(req, "400 Bad Request",
+                                 "Host invalido: usa una IP de la LAN o un DNS (sin http://, sin puerto)");
+    }
+    if (err != ESP_OK) {
+        cJSON_Delete(json);
+        ESP_LOGE(TAG, "No se pudo guardar la configuracion del servidor externo: %s", esp_err_to_name(err));
+        return server_send_error(req, "500 Internal Server Error", "No se pudo guardar la configuracion");
+    }
+
+    ESP_LOGI(TAG, "Servidor externo guardado: %s://%s:%d",
+             use_tls ? "https" : "http", host_arg, port);
+    cJSON_Delete(json);
+    return server_send_state(req, true);
+}
+
+/* ---------------------------------------------------------------------
  * Inicio del servidor
  * ------------------------------------------------------------------- */
 esp_err_t web_server_start(void) {
@@ -276,6 +394,8 @@ esp_err_t web_server_start(void) {
     uri.uri = "/api/threshold"; uri.method = HTTP_POST; uri.handler = threshold_post_handler; httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/metrics"; uri.method = HTTP_GET;  uri.handler = metrics_get_handler;     httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/wifi";    uri.method = HTTP_POST; uri.handler = wifi_api_post_handler;   httpd_register_uri_handler(server, &uri);
+    uri.uri = "/api/server";  uri.method = HTTP_GET;  uri.handler = server_api_get_handler;  httpd_register_uri_handler(server, &uri);
+    uri.uri = "/api/server";  uri.method = HTTP_POST; uri.handler = server_api_post_handler; httpd_register_uri_handler(server, &uri);
     uri.uri = "/favicon.ico"; uri.method = HTTP_GET; uri.handler = favicon_get_handler;      httpd_register_uri_handler(server, &uri);
 
     ESP_LOGW(TAG, "Servidor HTTP iniciado en puerto 80");

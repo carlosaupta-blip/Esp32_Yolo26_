@@ -4,6 +4,7 @@ idf_component_register(
         "camera.c"
         "config_store.c"
         "wifi_manager.c"
+        "server_client.c"
         "web_server.c"  
         "mjpeg_stream.c"     
         "stream_server.c"
@@ -19,6 +20,8 @@ idf_component_register(
         esp_driver_gpio  # due to include of driver/gpio.h in esp_camera.h
         esp_driver_ledc
         driver
+        esp_http_client
+        mbedtls
         esp32-camera        
         spiffs
         esp_timer

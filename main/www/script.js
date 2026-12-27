@@ -129,6 +129,27 @@ function initCameraPage() {
   updateMetrics();
   setInterval(updateMetrics, 3000);
 
+  // ---- Estado del servidor externo (Moondream2) en el HUD ----
+  async function updateServerStatus() {
+    const wrap = document.getElementById('m-server');
+    const text = document.getElementById('server-status-text');
+    if (!wrap || !text) return;
+    try {
+      const r = await fetch('/api/server');
+      if (!r.ok) return;
+      const d = await r.json();
+      const connected = !!d.connected;
+      wrap.classList.toggle('connected', connected);
+      text.textContent = connected ? 'Conectado' : 'Desconectado';
+      wrap.title = d.configured
+        ? `${d.use_tls ? 'https' : 'http'}://${d.host}:${d.port}`
+        : 'Servidor externo no configurado';
+    } catch (e) { /* silencioso */ }
+  }
+
+  updateServerStatus();
+  setInterval(updateServerStatus, 3000);
+
   // ---- Polling de detecciones ----
   let currentVideoWidth = 640;
 let currentVideoHeight = 480;
@@ -313,5 +334,75 @@ function initConfigPage() {
       statusMsg.className = 'err';
       statusMsg.textContent = '✗ Error: ' + err.message;
     }
+  }
+
+  // ---- Servidor externo (Moondream2) ----
+  const serverForm = document.getElementById('server-form');
+  const serverHost = document.getElementById('server-host');
+  const serverPort = document.getElementById('server-port');
+  const serverTls = document.getElementById('server-tls');
+  const serverStatusMsg = document.getElementById('server-status-msg');
+
+  function showServerMsg(ok, text) {
+    if (!serverStatusMsg) return;
+    serverStatusMsg.style.display = 'block';
+    serverStatusMsg.className = ok ? 'ok' : 'err';
+    serverStatusMsg.textContent = text;
+  }
+
+  async function loadServerConfig() {
+    if (!serverHost || !serverPort || !serverTls) return;
+    try {
+      const r = await fetch('/api/server');
+      if (!r.ok) return;
+      const d = await r.json();
+      serverHost.value = d.host || '';
+      serverPort.value = d.port || 8000;
+      serverTls.checked = !!d.use_tls;
+    } catch (err) { /* silencioso */ }
+  }
+
+  async function saveServer(e) {
+    e.preventDefault();
+    if (!serverForm) return;
+    const host = serverHost.value.trim();
+    const portStr = serverPort.value.trim();
+    if (!host) {
+      showServerMsg(false, '✗ Error: el host no puede estar vacío');
+      return;
+    }
+    if (!/^\d+$/.test(portStr) || parseInt(portStr, 10) < 1 || parseInt(portStr, 10) > 65535) {
+      showServerMsg(false, '✗ Error: el puerto debe estar entre 1 y 65535');
+      return;
+    }
+
+    if (serverStatusMsg) {
+      serverStatusMsg.style.display = 'block';
+      serverStatusMsg.className = '';
+      serverStatusMsg.textContent = 'Guardando...';
+    }
+    try {
+      const r = await fetch('/api/server', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host, port: parseInt(portStr, 10), use_tls: serverTls.checked })
+      });
+      if (!r.ok) {
+        let msg = 'HTTP ' + r.status;
+        try {
+          const err = await r.json();
+          if (err && err.error) msg = err.error;
+        } catch (_) { /* respuesta no JSON */ }
+        throw new Error(msg);
+      }
+      showServerMsg(true, '✓ Guardado. Comprobando conexión con el servidor...');
+    } catch (err) {
+      showServerMsg(false, '✗ Error: ' + err.message);
+    }
+  }
+
+  if (serverForm) {
+    serverForm.addEventListener('submit', saveServer);
+    loadServerConfig();
   }
 }

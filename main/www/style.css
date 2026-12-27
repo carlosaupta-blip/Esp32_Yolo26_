@@ -141,6 +141,32 @@ body {
   background: var(--success);
 }
 
+/* Indicador del servidor externo (Moondream2) en el HUD */
+#m-server {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #90a4ae; /* gris: desconectado */
+}
+
+#m-server.connected {
+  color: #66bb6a; /* verde: conectado */
+}
+
+#server-status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #90a4ae;
+  transition: background 0.3s, box-shadow 0.3s;
+}
+
+#m-server.connected #server-status-dot {
+  background: #4caf50;
+  box-shadow: 0 0 6px rgba(76, 175, 80, 0.8);
+}
+
 /* Botones principales */
 #btn-capture,
 #btn-stream {
@@ -375,6 +401,8 @@ select {
 body.config-body {
   background: linear-gradient(135deg, #0d1b2a 0%, #1b263b 50%, #0d1b2a 100%);
   min-height: 100vh;
+  height: auto;
+  overflow-y: auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -518,7 +546,8 @@ input[type="password"]:focus {
   color: #90a4ae;
 }
 
-#status-msg {
+#status-msg,
+#server-status-msg {
   margin-top: 16px;
   padding: 12px;
   border-radius: 10px;
@@ -527,16 +556,42 @@ input[type="password"]:focus {
   display: none;
 }
 
-#status-msg.ok {
+#status-msg.ok,
+#server-status-msg.ok {
   background: rgba(76, 175, 80, 0.15);
   color: #a5d6a7;
   border: 1px solid rgba(76, 175, 80, 0.3);
 }
 
-#status-msg.err {
+#status-msg.err,
+#server-status-msg.err {
   background: rgba(244, 67, 54, 0.15);
   color: #ef9a9a;
   border: 1px solid rgba(244, 67, 54, 0.3);
+}
+
+.section-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  margin: 26px 0 20px;
+}
+
+.section-title {
+  font-size: 0.95rem;
+  color: #fff;
+  margin-bottom: 6px;
+}
+
+.section-help {
+  font-size: 0.74rem;
+  color: #78909c;
+  line-height: 1.45;
+  margin-bottom: 16px;
+}
+
+.section-help code {
+  color: #90caf9;
+  font-family: 'Courier New', monospace;
 }
 
 /* ========== RESPONSIVE ========== */

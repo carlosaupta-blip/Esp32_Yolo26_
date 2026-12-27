@@ -12,13 +12,15 @@
 static const char *TAG = "wifi";
 static EventGroupHandle_t wifi_events;
 #define WIFI_CONNECTED_BIT BIT0
-#define WIFI_FAIL_BIT      BIT1
+#define WIFI_CONNECT_ATTEMPTS 4
+#define WIFI_ATTEMPT_TIMEOUT_MS 30000
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *event_data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        xEventGroupSetBits(wifi_events, WIFI_FAIL_BIT);
+        // El reintento lo controla wifi_manager_start(): 4 intentos cada 30 s
+        // (2 min en total). No se marca fallo aqui para no abortar antes de tiempo.
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         xEventGroupSetBits(wifi_events, WIFI_CONNECTED_BIT);
     }
@@ -56,12 +58,21 @@ esp_err_t wifi_manager_start(void) {
         esp_wifi_set_mode(WIFI_MODE_STA);
         esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
         esp_wifi_start();
-        // Intentar conectar 2 min (4 intentos cada 30s)
-        for (int i = 0; i < 4; i++) {
-            EventBits_t bits = xEventGroupWaitBits(wifi_events, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(30000));
-            if (bits & WIFI_CONNECTED_BIT) return ESP_OK;
-            ESP_LOGW(TAG, "Intento %d fallido", i+1);
+        // Intentar conectar 2 min: 4 intentos espaciados 30 s (t = 0, 30, 60 y 90 s)
+        for (int attempt = 1; attempt <= WIFI_CONNECT_ATTEMPTS; attempt++) {
+            EventBits_t bits = xEventGroupWaitBits(wifi_events, WIFI_CONNECTED_BIT, pdTRUE, pdFALSE,
+                                                    pdMS_TO_TICKS(WIFI_ATTEMPT_TIMEOUT_MS));
+            if (bits & WIFI_CONNECTED_BIT) {
+                ESP_LOGI(TAG, "WiFi conectado en el intento %d/%d", attempt, WIFI_CONNECT_ATTEMPTS);
+                return ESP_OK;
+            }
+            ESP_LOGW(TAG, "Intento %d/%d fallido", attempt, WIFI_CONNECT_ATTEMPTS);
+            if (attempt < WIFI_CONNECT_ATTEMPTS) {
+                ESP_LOGI(TAG, "Reintentando conexion WiFi (intento %d/%d)", attempt + 1, WIFI_CONNECT_ATTEMPTS);
+                esp_wifi_connect();
+            }
         }
+        ESP_LOGW(TAG, "WiFi no conecto tras %d intentos (2 min); se pasa a modo AP", WIFI_CONNECT_ATTEMPTS);
     }
     // Fallback AP
     wifi_config_t ap_cfg = {
