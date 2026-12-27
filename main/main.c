@@ -13,6 +13,7 @@
 #include "config_store.h"
 #include "wifi_manager.h"
 #include "server_client.h"
+#include "moondream_upload.h"
 #include "camera.h"
 #include "led_ctrl.h"
 #include "web_server.h"
@@ -198,7 +199,7 @@ static void yolo_inference_task(void *arg) {
                 // Decodificar JPEG a RGB888
                 int64_t t_mark = esp_timer_get_time();
                 bool ok = fmt2rgb888(frame.buf, frame.len, PIXFORMAT_JPEG, rgb_buffer);
-                free(frame.buf); // Liberar el buffer del frame
+                // El JPEG se conserva hasta decidir si se envia a Moondream2.
                 const int64_t t_jpeg_us = esp_timer_get_time() - t_mark;
 
                 if (ok) {
@@ -211,10 +212,23 @@ static void yolo_inference_task(void *arg) {
                     yolo_run_inference();
                     const int64_t t_inf_us = esp_timer_get_time() - t_mark;
 
+                    // Se infiere con el menor de los dos umbrales para poder
+                    // publicar las cajas (yolo_threshold) y, a la vez, enviar a
+                    // Moondream2 el frame que supere moondream_threshold.
+                    const float disp_thr = yolo_threshold;
+                    const float send_thr = moondream_threshold;
+                    const float infer_thr = (disp_thr < send_thr) ? disp_thr : send_thr;
+
                     // Obtener detecciones (usando la nueva función mejorada)
                     t_mark = esp_timer_get_time();
-                    int n = yolo_get_detections(detections, max_detections, yolo_threshold);
+                    int n = yolo_get_detections(detections, max_detections, infer_thr);
                     const int64_t t_post_us = esp_timer_get_time() - t_mark;
+                    if (n < 0) n = 0;
+                    if (n > max_detections) n = max_detections;
+                    if (n > 1) {
+                        qsort(detections, (size_t)n, sizeof(yolo_detection_t),
+                              compare_detections);
+                    }
 
                     // Desglose por etapa. El benchmark oficial de ESP-DL para
                     // yolo26n_512_s8_s3 da Pre 34 ms | Inf 7822 ms | Post 23 ms,
@@ -239,6 +253,11 @@ static void yolo_inference_task(void *arg) {
                     int src_w, src_h;
                     yolo_get_current_resolution(&src_w, &src_h);
 
+                    // Como estan ordenadas por score descendente, las que se
+                    // publican son el prefijo que supera el umbral de visualizacion.
+                    int keep = 0;
+                    while (keep < n && detections[keep].score >= disp_thr) keep++;
+
                     if (xSemaphoreTake(detections_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
                         last_orig_w = src_w;
                         last_orig_h = src_h;
@@ -250,18 +269,13 @@ static void yolo_inference_task(void *arg) {
                         // su top-K NMS-free), asi que el unico filtro que queda
                         // es el umbral que controla el usuario. Antes se
                         // descartaban todas menos la de mayor score.
-                        int keep = (n > max_detections) ? max_detections : n;
-                        if (keep > 1) {
-                            qsort(detections, (size_t)keep, sizeof(yolo_detection_t),
-                                  compare_detections);
-                        }
                         memcpy(s_detections, detections, (size_t)keep * sizeof(yolo_detection_t));
                         s_detection_count = keep;
 
                         if (keep > 0) {
                             ESP_LOGI(TAG, "✅ Inferencia OK [%dx%d] -> %d deteccion(es) "
                                           "sobre umbral %.2f (mejor: %.2f%%)",
-                                     src_w, src_h, keep, yolo_threshold,
+                                     src_w, src_h, keep, disp_thr,
                                      detections[0].score * 100.0f);
                             for (int i = 0; i < keep; i++) {
                                 ESP_LOGI(TAG, "   [%d] clase=%d score=%.3f "
@@ -272,12 +286,48 @@ static void yolo_inference_task(void *arg) {
                                               detections[i].w, detections[i].h);
                             }
                         } else {
-                            ESP_LOGD(TAG, "❌ Sin detecciones sobre umbral %.2f", yolo_threshold);
+                            ESP_LOGD(TAG, "❌ Sin detecciones sobre umbral %.2f", disp_thr);
                         }
                         xSemaphoreGive(detections_mutex);
                     }
+
+                    // Enviar a Moondream2 el mismo JPEG que disparo la mejor
+                    // deteccion, solo si el servidor externo esta configurado
+                    // y conectado. Un unico envio por inferencia.
+                    if (n > 0 && detections[0].score >= send_thr) {
+                        server_config_t srv_cfg;
+                        bool srv_connected = false;
+                        server_client_get_state(&srv_cfg, &srv_connected);
+                        if (srv_connected && srv_cfg.host[0] != '\0') {
+                            moondream_event_t ev = {
+                                .jpeg = frame.buf,
+                                .jpeg_len = frame.len,
+                                .score = detections[0].score,
+                                .x = detections[0].x,
+                                .y = detections[0].y,
+                                .w = detections[0].w,
+                                .h = detections[0].h,
+                                .orig_w = src_w,
+                                .orig_h = src_h,
+                            };
+                            if (moondream_upload_enqueue(&ev)) {
+                                frame.buf = NULL; // ahora es de la cola de Moondream2
+                                ESP_LOGI(TAG, "📤 Frame %u B encolado para Moondream2 "
+                                              "(score %.2f >= %.2f)",
+                                         (unsigned)ev.jpeg_len, ev.score, send_thr);
+                            } else {
+                                ESP_LOGW(TAG, "Cola de Moondream2 llena; frame descartado");
+                            }
+                        } else {
+                            ESP_LOGD(TAG, "Moondream2 sin conexion; frame no enviado");
+                        }
+                    }
                 } else {
                     ESP_LOGE(TAG, "Fallo al descomprimir JPEG a RGB888");
+                }
+                if (frame.buf) {
+                    free(frame.buf);
+                    frame.buf = NULL;
                 }
             } else {
                 if (frame.buf) free(frame.buf);
@@ -379,6 +429,11 @@ void app_main(void) {
     if (!detections_mutex) {
         ESP_LOGE(TAG, "No se pudo crear mutex");
         return;
+    }
+
+    // Cola y tarea de subida a Moondream2 (prioridad baja)
+    if (moondream_upload_init() != ESP_OK) {
+        ESP_LOGE(TAG, "No se pudo iniciar la subida a Moondream2; el envio de frames queda deshabilitado");
     }
 
     // Tarea heartbeat (baja prioridad)

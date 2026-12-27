@@ -5,6 +5,7 @@ idf_component_register(
         "config_store.c"
         "wifi_manager.c"
         "server_client.c"
+        "moondream_upload.c"
         "web_server.c"  
         "mjpeg_stream.c"     
         "stream_server.c"

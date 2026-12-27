@@ -524,10 +524,35 @@ Endpoints del panel:
   `status` (`connected` / `disconnected` / `unconfigured`).
 - `POST /api/server`: guarda `{ "host": "...", "port": 8000, "use_tls": false }`.
   Responde con el estado actualizado o `400`/`500` con `{"ok": false, "error": "..."}`.
+- `POST /api/threshold`: acepta `{"threshold": 0.25}` (umbral de visualización YOLO) y
+  `{"moondream_threshold": 0.50}` (umbral de envío a Moondream2), ambos en `[0.01, 1.0]`.
 
-> **Alcance actual:** esta parte solo configura el servidor y muestra su estado de
-> conexión. El envío de frames JPEG y el dibujo de la respuesta `answer` se abordan en
-> los pasos siguientes.
+**Envío de frames a Moondream2 (Paso 2):**
+
+- Con el stream activo, tras cada inferencia YOLO se toma la detección de mayor score.
+  Si su confianza es `>=` al **Umbral Moondream2 (envío)** (slider en el panel
+  `🎛 Cámara`, independiente del umbral de visualización YOLO, por defecto `0.50`), se
+  encola el **mismo JPEG que disparó la detección** (sin recomprimir) en una cola de
+  profundidad 2. El umbral de envío no se guarda en NVS: vuelve a `0.50` al reiniciar.
+- Para no inferir dos veces, YOLO usa internamente el menor de los dos umbrales; las
+  cajas que se dibujan siguen siendo solo las que superan el umbral de visualización.
+- Solo se envía si el servidor está configurado y `GET /api/health` lo reporta
+  conectado. Si la cola está llena, el frame nuevo se descarta y su buffer se libera.
+- Una tarea de prioridad baja (core 0) hace
+  `POST http(s)://<host>:<puerto>/api/infer/raw?prompt=describe%20la%20imagen%20en%20pocas%20palabras`
+  con `Content-Type: image/jpeg` y el JPEG crudo como cuerpo, usando `esp_http_client`
+  (TLS con el CA bundle si está marcado HTTPS; `timeout_ms = 60 s` para cubrir la
+  inferencia, que en CPU puede tardar bastante). Los parámetros de generación usan los
+  valores por defecto del servidor (`max_tokens=64`, `temperature=0`, `top_p=0.3`,
+  `seed=42`, `compare_base=false`).
+- Si la respuesta es HTTP 200, se parsea el JSON con cJSON, se extrae `answer` y se
+  guarda como último resultado junto con el score, el bounding box y el timestamp
+  (queda listo para dibujarlo en el Paso 3). En errores HTTP (`4xx`/`5xx`) se registra
+  el campo `detail` si viene en el JSON.
+
+> **Alcance actual:** Pasos 1 y 2 implementados (configuración/estado del servidor y
+> envío del frame + parseo de `answer`). El dibujo del texto junto al bounding box y su
+> limpieza en el canvas quedan para el Paso 3.
 
 ---
 
@@ -546,6 +571,7 @@ I (xxxx) CAM: Cámara inicializada correctamente (driver v2.1.7)
 I (xxxx) server: Cliente de servidor externo iniciado (health cada 60 s)
 W (xxxx) httpd: Servidor HTTP iniciado en puerto 80
 I (xxxx) stream_srv: Servidor de streaming MJPEG en puerto 81
+I (xxxx) moondream: Tarea de subida a Moondream2 lista (umbral 0.50)
 I (xxxx) YOLO_BRIDGE: Modelo embebido: 2920048 bytes (2.79 MiB)
 I (xxxx) YOLO_BRIDGE: YOLO26 listo: entrada 320x320x3, nc=1, k=32, umbral=0.01
 ```
@@ -559,6 +585,14 @@ I (977146) main: Tiempos | JPEG: 155 ms | Pre: 17 ms | Inf: 2978 ms | Post: 2 ms
 I (977156) main: ✅ Inferencia OK [480x320] -> 2 deteccion(es) sobre umbral 0.10 (mejor: 79.37%)
 I (977160) main:    [0] clase=0 score=0.794 [x:145.5, y:70.5, w:106.5, h:135.0]
 I (977161) main:    [1] clase=0 score=0.323 [x:162.0, y:69.0, w:96.0, h:132.0]
+```
+
+Si el servidor externo está conectado y la mejor detección supera el umbral de envío,
+también aparecen el encolado del frame y, cuando responde Moondream2, el `answer`:
+
+```
+I (977200) main: 📤 Frame 38124 B encolado para Moondream2 (score 0.79 >= 0.50)
+I (978500) moondream: Moondream2 [score 0.79, 1280 ms]: Una persona joven con cabello oscuro.
 ```
 
 Qué mirar:
@@ -580,8 +614,12 @@ es el que crees, o el reloj de CPU está mal configurado.
 2. Debes ver el video con recuadros verdes sobre cada rostro detectado.
 3. Mueve el **slider de umbral** y observa cómo aparecen y desaparecen cajas. Este
    control es el que decide cuántas detecciones se consideran reales.
-4. Los sliders de cámara (brillo, contraste, WB…) aplican en vivo.
-5. En el HUD, `Moondream2: Conectado` (verde) indica que `GET /api/health` respondió con
+4. En `🎛 Cámara`, el slider **Umbral Moondream2 (envío)** es independiente del umbral
+   YOLO: decide a partir de qué score se sube el frame al servidor externo. Con el
+   servidor conectado y una detección por encima, en el log aparece
+   `Frame ... encolado para Moondream2` y después la respuesta `answer`.
+5. Los sliders de cámara (brillo, contraste, WB…) aplican en vivo.
+6. En el HUD, `Moondream2: Conectado` (verde) indica que `GET /api/health` respondió con
    el modelo cargado; `Desconectado` (gris) indica servidor no configurado, sin
    respuesta o aún cargando. El estado se comprueba cada 60 s y el panel lo consulta
    cada 3 s.
@@ -737,7 +775,7 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 ```
 .
 ├── main/                                  # Firmware ESP32-S3
-│   ├── main.c                             # app_main, tareas, endpoints /api/detections
+│   ├── main.c                             # app_main, tareas, /api/detections, envío a Moondream2
 │   ├── yolo_bridge.cpp                    # Puente C++: dl::Model + procesador YOLO26
 │   ├── yolo_bridge.h                      # Contrato y documentación de la API
 │   ├── camera.c / .h                      # Configuración OV2640 (pines, XCLK, JPEG)
@@ -747,6 +785,7 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 │   ├── wifi_manager.c                     # Conexión STA (4 intentos/2 min) + fallback AP
 │   ├── config_store.c / .h                # Configuración persistente en NVS
 │   ├── server_client.c / .h               # Config servidor externo + health check /api/health
+│   ├── moondream_upload.c / .h            # Subida JPEG a /api/infer/raw + parseo de `answer`
 │   ├── led_ctrl.c / .h                    # LED de flash
 │   ├── metrics.c / .h                     # JSON de métricas del sistema
 │   ├── yolo_frame.h                       # Estructura del frame encolado
@@ -779,9 +818,10 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 | `yolo_bridge.cpp` | Cargar el `.espdl`, correr el pre/post-procesado oficial de ESP-DL, mapear el letterbox inverso. |
 | `main.c` | Orquestación: cola de frames, temporización, estado de detecciones, JSON. |
 | `camera.c` | Sensor OV2640: pines, XCLK, formato JPEG, parámetros en vivo. |
-| `web_server.c` | Panel web y API de control (incluye `/api/server`). |
+| `web_server.c` | Panel web y API de control (incluye `/api/server` y `/api/threshold` para ambos umbrales). |
 | `stream_server.c` | Servidor MJPEG dedicado (puerto 81) para no competir con el panel. |
 | `server_client.c` | Configuración NVS del servidor externo y health check cada 60 s. |
+| `moondream_upload.c` | Cola y tarea de prioridad baja que sube el JPEG a Moondream2 y guarda el último `answer` con su bounding box. |
 
 ---
 
@@ -795,13 +835,13 @@ porque el análisis sigue siendo válido.
 **Idea:** cuando YOLO26 detecte un rostro, enviar ese frame a un servidor remoto para que
 otro modelo lo clasifique y devuelva contexto (identidad, expresion, edad, etc.).
 
-**Estado:** **Paso 1 implementado** (configuración del servidor en NVS + health check
-`/api/health` cada 60 s + indicador verde/gris en el HUD). Siguen pendientes:
+**Estado:** **Pasos 1 y 2 implementados** (configuración del servidor en NVS + health
+check `/api/health` cada 60 s + indicador verde/gris en el HUD; envío del frame JPEG
+con umbral independiente y parseo de `answer`, guardado con su bounding box). Queda
+pendiente:
 
-1. El envío del frame JPEG al servidor con un umbral configurable independiente del
-   umbral de visualización YOLO (Paso 2).
-2. Parsear el campo `answer` de la respuesta y dibujarlo junto al bounding box,
-   limpiándolo cuando no haya detección o el objeto salga de pantalla (Paso 3).
+1. Dibujar el campo `answer` junto al bounding box y limpiarlo cuando no haya
+   detección o el objeto salga de pantalla (Paso 3).
 
 **Lo que ya existe y se reutiliza:**
 
@@ -824,14 +864,16 @@ detecciones/segundo:
 Es un **~2%** del tráfico actual. La idea de "solo cuando hay detección" es
 prácticamente gratis.
 
-**Piezas faltantes del envío (Paso 2):**
+**Piezas del envío (Paso 2 — implementado):**
 
-1. Una cola `detect_event_queue` de profundidad 1-2 con el JPEG + metadatos. Se encola
-   *después* de la inferencia, solo si hubo detección.
-2. Una tarea de upload con `esp_http_client`, en **prioridad baja**, que drena la cola
-   hacia `POST /api/infer/raw?prompt=...`. Nunca debe bloquear la inferencia.
-3. El umbral de envío independiente del umbral de visualización YOLO, configurable
-   desde el panel.
+1. Cola de profundidad 2 (`s_queue` en `moondream_upload.c`) con el JPEG + metadatos
+   (`moondream_event_t`), encolada *después* de la inferencia, solo si la mejor
+   detección supera el umbral de envío.
+2. Tarea de upload con `esp_http_client`, en **prioridad baja** (prioridad 2, core 0),
+   que drena la cola hacia `POST /api/infer/raw?prompt=describe%20la%20imagen...`.
+   Nunca bloquea la inferencia.
+3. Umbral de envío independiente (`moondream_threshold`, slider **Umbral Moondream2
+   (envío)**) separado de `yolo_threshold`.
 
 **Riesgos y mitigaciones:**
 
@@ -848,9 +890,10 @@ caso la alternativa mejor es **WebSocket**, y la dependencia
 `espressif/esp_websocket_client` **ya está en `idf_component.yml` sin usar**. WebSocket
 da un canal persistente con mucha menos sobrecarga por mensaje.
 
-**Decisión pendiente:** ¿el modelo complementario clasifica el **rostro (ROI)** o la
-**escena completa (frame entero)**? ¿el servidor es **local o remoto**? Eso decide
-HTTP vs WebSocket y si hace falta TLS.
+**Decisión tomada para el Paso 2:** se sube el **frame JPEG completo** que disparó la
+detección (no solo el ROI), porque el prompt pide describir la imagen y el servidor
+espera el JPEG crudo en el cuerpo. Recortar el ROI queda como posible optimización si
+el ancho de banda llega a ser un problema.
 
 ### Otras ideas evaluadas y descartadas
 

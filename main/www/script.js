@@ -77,6 +77,20 @@ function initCameraPage() {
     }, 200);
   });
 
+  const moondreamThresholdSlider = document.getElementById('s-moondream-threshold');
+  const moondreamThresholdLabel = document.getElementById('v-moondream-threshold');
+  moondreamThresholdSlider.addEventListener('input', () => {
+    moondreamThresholdLabel.textContent = moondreamThresholdSlider.value;
+    clearTimeout(window.moondreamThresholdDebounce);
+    window.moondreamThresholdDebounce = setTimeout(() => {
+      fetch('/api/threshold', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ moondream_threshold: parseFloat(moondreamThresholdSlider.value) })
+      });
+    }, 200);
+  });
+
   const panelToggle = document.getElementById('cam-panel-toggle');
   const panel = document.getElementById('cam-panel');
   const panelClose = document.getElementById('panel-close');

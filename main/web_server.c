@@ -5,6 +5,7 @@
 #include "metrics.h"
 #include "config_store.h"
 #include "server_client.h"
+#include "moondream_upload.h"
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_spiffs.h"
@@ -86,6 +87,17 @@ static esp_err_t threshold_post_handler(httpd_req_t *req) {
                 ESP_LOGI(TAG, "🟢 Umbral de confianza YOLO actualizado dinámicamente a: %.3f", yolo_threshold);
             } else {
                 ESP_LOGW(TAG, "Umbral %.3f fuera de rango [0.01, 1.0]; se ignora", value);
+            }
+        }
+        cJSON *md_thresh_json = cJSON_GetObjectItem(root, "moondream_threshold");
+        if (md_thresh_json && cJSON_IsNumber(md_thresh_json)) {
+            float value = (float)md_thresh_json->valuedouble;
+            if (value >= 0.01f && value <= 1.0f) {
+                // Umbral de envio a Moondream2, independiente del de YOLO.
+                moondream_threshold = value;
+                ESP_LOGI(TAG, "🟢 Umbral de envío a Moondream2 actualizado dinámicamente a: %.3f", moondream_threshold);
+            } else {
+                ESP_LOGW(TAG, "Umbral Moondream2 %.3f fuera de rango [0.01, 1.0]; se ignora", value);
             }
         }
         cJSON_Delete(root);
