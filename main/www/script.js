@@ -201,15 +201,116 @@ camView.addEventListener('load', () => {
 });
 
 // 2. Polling de detecciones con compensación de relación de aspecto (Letterbox/Pillarbox)
+// --- Moondream2: emparejamiento con la detección que disparó el envío ---
+function bboxIoU(a, b) {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.w, b.x + b.w);
+  const y2 = Math.min(a.y + a.h, b.y + b.h);
+  const iw = Math.max(0, x2 - x1);
+  const ih = Math.max(0, y2 - y1);
+  const inter = iw * ih;
+  const uni = a.w * a.h + b.w * b.h - inter;
+  return uni > 0 ? inter / uni : 0;
+}
+
+function findMoondreamMatch(md, dets, origWidth, origHeight) {
+  if (md.orig_width && md.orig_width !== origWidth) return null;
+  if (md.orig_height && md.orig_height !== origHeight) return null;
+  const ref = { x: md.x, y: md.y, w: md.w, h: md.h };
+  let best = null;
+  let bestIoU = 0;
+  for (const det of dets) {
+    const iou = bboxIoU(ref, det);
+    if (iou > bestIoU) {
+      bestIoU = iou;
+      best = det;
+    }
+  }
+  // Si el objeto salió de pantalla (o ya no se detecta), ninguna caja
+  // coincide y el texto deja de dibujarse.
+  return bestIoU >= 0.2 ? best : null;
+}
+
+function wrapCanvasText(text, maxWidth) {
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  for (let word of words) {
+    while (ctx.measureText(word).width > maxWidth && word.length > 1) {
+      let cut = word.length - 1;
+      while (cut > 1 && ctx.measureText(word.slice(0, cut)).width > maxWidth) cut--;
+      if (line) {
+        lines.push(line);
+        line = '';
+      }
+      lines.push(word.slice(0, cut));
+      word = word.slice(cut);
+    }
+    const candidate = line ? line + ' ' + word : word;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      line = candidate;
+    } else {
+      if (line) lines.push(line);
+      line = word;
+    }
+  }
+  if (line) lines.push(line);
+  return lines.length ? lines : [''];
+}
+
+function drawMoondreamAnswer(answer, box) {
+  const pad = 6;
+  const lineHeight = 16;
+  const margin = 8;
+  const canvasW = overlayCanvas.width;
+  const canvasH = overlayCanvas.height;
+
+  ctx.font = 'bold 12px sans-serif';
+  const maxTextWidth = Math.max(60, Math.min(canvasW - 2 * margin - 2 * pad,
+                                             Math.max(box.w, 220)));
+  const lines = wrapCanvasText(answer, maxTextWidth);
+  const textWidth = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const bgW = Math.min(canvasW - 2 * margin, textWidth + 2 * pad);
+  const bgH = lines.length * lineHeight + 2 * pad;
+
+  const bx = Math.max(margin, Math.min(box.x, canvasW - margin - bgW));
+  let by = box.y + box.h + 4;
+  if (by + bgH > canvasH - margin) {
+    const above = box.y - 4 - bgH;
+    by = above >= margin ? above : Math.max(margin, canvasH - margin - bgH);
+  }
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+  ctx.fillRect(bx, by, bgW, bgH);
+  ctx.strokeStyle = '#00ff00';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bx + 0.5, by + 0.5, bgW - 1, bgH - 1);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textBaseline = 'top';
+  lines.forEach((line, i) => {
+    ctx.fillText(line, bx + pad, by + pad + i * lineHeight);
+  });
+  ctx.textBaseline = 'alphabetic';
+}
+
 async function fetchAndDrawDetections() {
   if (!streamActive) {
     ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
     return;
   }
   try {
-    const response = await fetch('/api/detections');
+    const [response, mdResponse] = await Promise.all([
+      fetch('/api/detections'),
+      fetch('/api/moondream').catch(() => null)
+    ]);
     if (!response.ok) return;
     const data = await response.json();
+    let md = null;
+    if (mdResponse && mdResponse.ok) {
+      try { md = await mdResponse.json(); } catch (_) { md = null; }
+    }
     const dets = data.detections || [];
     
     // Actualizar resoluciones del modelo dinámicamente según el JSON [cite: 381]
@@ -257,13 +358,17 @@ async function fetchAndDrawDetections() {
     const scaleX = renderWidth / origWidth;
     const scaleY = renderHeight / origHeight;
 
+    const toScreen = (det) => ({
+      // Sumamos los offsets para saltar las barras negras y centrar la caja [cite: 381]
+      x: offsetX + (det.x * scaleX),
+      y: offsetY + (det.y * scaleY),
+      w: det.w * scaleX,
+      h: det.h * scaleY,
+    });
+
     // Dibujar cada detección proyectada
     dets.forEach(det => {
-      // Sumamos los offsets para saltar las barras negras y centrar la caja [cite: 381]
-      const x = offsetX + (det.x * scaleX);
-      const y = offsetY + (det.y * scaleY);
-      const w = det.w * scaleX;
-      const h = det.h * scaleY;
+      const { x, y, w, h } = toScreen(det);
 
       if (w <= 0 || h <= 0 || isNaN(w) || isNaN(h)) {
         return;
@@ -290,6 +395,19 @@ async function fetchAndDrawDetections() {
       ctx.fillStyle = '#000000';
       ctx.fillText(labelText, x + 3, y - 5);
     });
+
+    // Respuesta `answer` de Moondream2 junto a la caja que disparó el envío.
+    // Se redibuja en cada sondeo tras el clearRect: si no hay detecciones o el
+    // objeto salió de pantalla no hay caja que coincida y el texto desaparece.
+    if (md && md.valid && md.answer && String(md.answer).trim()) {
+      const match = findMoondreamMatch(md, dets, origWidth, origHeight);
+      if (match) {
+        const box = toScreen(match);
+        if (box.w > 0 && box.h > 0 && !isNaN(box.w) && !isNaN(box.h)) {
+          drawMoondreamAnswer(String(md.answer).trim(), box);
+        }
+      }
+    }
 
   } catch (e) {
     console.error('❌ Error en fetchAndDrawDetections:', e);

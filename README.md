@@ -476,6 +476,7 @@ CP210x/CH340 según tu cable.
 | Detecciones (JSON) | `http://<IP-DE-TU-PLACA>/api/detections` |
 | Métricas | `http://<IP-DE-TU-PLACA>/api/metrics` |
 | Servidor externo (config/estado) | `http://<IP-DE-TU-PLACA>/api/server` |
+| Respuesta Moondream2 (JSON) | `http://<IP-DE-TU-PLACA>/api/moondream` |
 
 Si no hay credenciales WiFi guardadas, la placa arranca un **punto de acceso**:
 SSID `ESP32_CAM`, contraseña `123456789`. Conéctate a él y entra a `192.168.4.1`.
@@ -526,6 +527,10 @@ Endpoints del panel:
   Responde con el estado actualizado o `400`/`500` con `{"ok": false, "error": "..."}`.
 - `POST /api/threshold`: acepta `{"threshold": 0.25}` (umbral de visualización YOLO) y
   `{"moondream_threshold": 0.50}` (umbral de envío a Moondream2), ambos en `[0.01, 1.0]`.
+- `GET /api/moondream`: devuelve la última respuesta válida de Moondream2. Si no hay
+  ninguna responde `{"valid": false}`; si la hay incluye `answer`, `score`, el bounding
+  box en coordenadas originales (`x`, `y`, `w`, `h`), `orig_width`, `orig_height`,
+  `timestamp_ms` y `age_ms` (antigüedad de la respuesta).
 
 **Envío de frames a Moondream2 (Paso 2):**
 
@@ -546,13 +551,24 @@ Endpoints del panel:
   valores por defecto del servidor (`max_tokens=64`, `temperature=0`, `top_p=0.3`,
   `seed=42`, `compare_base=false`).
 - Si la respuesta es HTTP 200, se parsea el JSON con cJSON, se extrae `answer` y se
-  guarda como último resultado junto con el score, el bounding box y el timestamp
-  (queda listo para dibujarlo en el Paso 3). En errores HTTP (`4xx`/`5xx`) se registra
-  el campo `detail` si viene en el JSON.
+  guarda como último resultado junto con el score, el bounding box y el timestamp. En
+  errores HTTP (`4xx`/`5xx`) se registra el campo `detail` si viene en el JSON.
 
-> **Alcance actual:** Pasos 1 y 2 implementados (configuración/estado del servidor y
-> envío del frame + parseo de `answer`). El dibujo del texto junto al bounding box y su
-> limpieza en el canvas quedan para el Paso 3.
+**Dibujo de `answer` en el canvas (Paso 3):**
+
+- El panel consulta `GET /api/detections` y `GET /api/moondream` en cada sondeo
+  (cada 500 ms mientras el stream está activo) y redibuja el canvas desde cero.
+- Si hay una respuesta válida, se busca entre las detecciones actuales la caja que
+  mejor coincide con el bounding box que disparó el envío (IoU ≥ 0.2 y misma resolución
+  original). El texto `answer` se dibuja en un recuadro oscuro con borde verde junto a
+  esa caja: debajo si cabe, si no encima, y con ajuste de línea automático.
+- La limpieza es automática con el `clearRect` de cada sondeo: si no hay detecciones,
+  si el objeto sale de pantalla (ninguna caja coincide) o si se detiene el stream, el
+  texto deja de dibujarse.
+
+> **Alcance actual:** Pasos 1, 2 y 3 implementados (configuración/estado del servidor,
+> envío del frame + parseo de `answer`, y dibujo/limpieza del texto junto al bounding
+> box en el canvas).
 
 ---
 
@@ -623,6 +639,9 @@ es el que crees, o el reloj de CPU está mal configurado.
    el modelo cargado; `Desconectado` (gris) indica servidor no configurado, sin
    respuesta o aún cargando. El estado se comprueba cada 60 s y el panel lo consulta
    cada 3 s.
+7. Con el servidor conectado y una detección que supere el **Umbral Moondream2 (envío)**,
+   el texto `answer` aparece en un recuadro oscuro junto a esa caja. Si la detección
+   desaparece o el objeto sale de pantalla, el texto se borra en el siguiente sondeo.
 
 ---
 
@@ -779,7 +798,7 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 │   ├── yolo_bridge.cpp                    # Puente C++: dl::Model + procesador YOLO26
 │   ├── yolo_bridge.h                      # Contrato y documentación de la API
 │   ├── camera.c / .h                      # Configuración OV2640 (pines, XCLK, JPEG)
-│   ├── web_server.c                       # Panel, /api/camera, /api/threshold, /api/server, etc.
+│   ├── web_server.c                       # Panel, /api/camera, /api/threshold, /api/server, /api/moondream, etc.
 │   ├── stream_server.c                    # Stream MJPEG en puerto 81
 │   ├── mjpeg_stream.c                     # Handler MJPEG alternativo
 │   ├── wifi_manager.c                     # Conexión STA (4 intentos/2 min) + fallback AP
@@ -818,10 +837,11 @@ No tiene caché, así que reemplaza el grafo cuantizado por uno nuevo sin cuanti
 | `yolo_bridge.cpp` | Cargar el `.espdl`, correr el pre/post-procesado oficial de ESP-DL, mapear el letterbox inverso. |
 | `main.c` | Orquestación: cola de frames, temporización, estado de detecciones, JSON. |
 | `camera.c` | Sensor OV2640: pines, XCLK, formato JPEG, parámetros en vivo. |
-| `web_server.c` | Panel web y API de control (incluye `/api/server` y `/api/threshold` para ambos umbrales). |
+| `web_server.c` | Panel web y API de control (incluye `/api/server`, `/api/moondream` y `/api/threshold` para ambos umbrales). |
 | `stream_server.c` | Servidor MJPEG dedicado (puerto 81) para no competir con el panel. |
 | `server_client.c` | Configuración NVS del servidor externo y health check cada 60 s. |
-| `moondream_upload.c` | Cola y tarea de prioridad baja que sube el JPEG a Moondream2 y guarda el último `answer` con su bounding box. |
+| `moondream_upload.c` | Cola y tarea de prioridad baja que sube el JPEG a Moondream2 y guarda el último `answer` con su bounding box (`web_server.c` lo expone en `GET /api/moondream`). |
+| `www/script.js` | Panel: sliders, HUD de estado del servidor y dibujo/limpieza del `answer` de Moondream2 junto al bounding box. |
 
 ---
 
@@ -835,13 +855,15 @@ porque el análisis sigue siendo válido.
 **Idea:** cuando YOLO26 detecte un rostro, enviar ese frame a un servidor remoto para que
 otro modelo lo clasifique y devuelva contexto (identidad, expresion, edad, etc.).
 
-**Estado:** **Pasos 1 y 2 implementados** (configuración del servidor en NVS + health
+**Estado:** **Pasos 1, 2 y 3 implementados** (configuración del servidor en NVS + health
 check `/api/health` cada 60 s + indicador verde/gris en el HUD; envío del frame JPEG
-con umbral independiente y parseo de `answer`, guardado con su bounding box). Queda
-pendiente:
+con umbral independiente y parseo de `answer`; dibujo del `answer` junto al bounding
+box y limpieza automática cuando no hay detección o el objeto sale de pantalla).
 
-1. Dibujar el campo `answer` junto al bounding box y limpiarlo cuando no haya
-   detección o el objeto salga de pantalla (Paso 3).
+- Paso 3 (canvas): `GET /api/moondream` expone `answer` con su bounding box y score;
+  `script.js` empareja la caja por IoU con las detecciones vigentes y la dibuja con
+  ajuste de línea en un recuadro oscuro con borde verde. Si no hay detecciones o el
+  objeto sale de pantalla, el `clearRect` de cada sondeo elimina el texto.
 
 **Lo que ya existe y se reutiliza:**
 

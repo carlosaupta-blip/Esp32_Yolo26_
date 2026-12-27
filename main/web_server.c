@@ -8,6 +8,7 @@
 #include "moondream_upload.h"
 #include "cJSON.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_spiffs.h"
 #include "esp_netif.h"
 #include <sys/stat.h>
@@ -378,6 +379,50 @@ static esp_err_t server_api_post_handler(httpd_req_t *req) {
 }
 
 /* ---------------------------------------------------------------------
+ * GET /api/moondream
+ * Ultima respuesta `answer` del servidor externo junto con la deteccion
+ * (score + bounding box) que disparo el envio. El panel la usa para
+ * dibujar el texto junto a la caja correspondiente.
+ * ------------------------------------------------------------------- */
+static esp_err_t moondream_api_get_handler(httpd_req_t *req) {
+    moondream_result_t res;
+    moondream_upload_get_result(&res);
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    cJSON_AddBoolToObject(root, "valid", res.valid);
+    if (res.valid) {
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        int64_t age_ms = now_ms - res.timestamp_ms;
+        if (age_ms < 0) age_ms = 0;
+        cJSON_AddStringToObject(root, "answer", res.answer);
+        cJSON_AddNumberToObject(root, "score", (double)res.score);
+        cJSON_AddNumberToObject(root, "x", (double)res.x);
+        cJSON_AddNumberToObject(root, "y", (double)res.y);
+        cJSON_AddNumberToObject(root, "w", (double)res.w);
+        cJSON_AddNumberToObject(root, "h", (double)res.h);
+        cJSON_AddNumberToObject(root, "orig_width", res.orig_w);
+        cJSON_AddNumberToObject(root, "orig_height", res.orig_h);
+        cJSON_AddNumberToObject(root, "timestamp_ms", (double)res.timestamp_ms);
+        cJSON_AddNumberToObject(root, "age_ms", (double)age_ms);
+    }
+
+    char *str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!str) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, str);
+    cJSON_free(str);
+    return ESP_OK;
+}
+
+/* ---------------------------------------------------------------------
  * Inicio del servidor
  * ------------------------------------------------------------------- */
 esp_err_t web_server_start(void) {
@@ -408,6 +453,7 @@ esp_err_t web_server_start(void) {
     uri.uri = "/api/wifi";    uri.method = HTTP_POST; uri.handler = wifi_api_post_handler;   httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/server";  uri.method = HTTP_GET;  uri.handler = server_api_get_handler;  httpd_register_uri_handler(server, &uri);
     uri.uri = "/api/server";  uri.method = HTTP_POST; uri.handler = server_api_post_handler; httpd_register_uri_handler(server, &uri);
+    uri.uri = "/api/moondream"; uri.method = HTTP_GET; uri.handler = moondream_api_get_handler; httpd_register_uri_handler(server, &uri);
     uri.uri = "/favicon.ico"; uri.method = HTTP_GET; uri.handler = favicon_get_handler;      httpd_register_uri_handler(server, &uri);
 
     ESP_LOGW(TAG, "Servidor HTTP iniciado en puerto 80");
