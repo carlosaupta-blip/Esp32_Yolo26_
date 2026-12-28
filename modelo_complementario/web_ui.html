@@ -28,6 +28,8 @@
 
     * { box-sizing: border-box; }
 
+    [hidden] { display: none !important; }
+
     html, body { margin: 0; padding: 0; }
 
     body {
@@ -259,7 +261,9 @@
     }
 
     textarea,
-    input[type="number"] {
+    input[type="number"],
+    input[type="text"],
+    select {
       width: 100%;
       background: var(--panel-2);
       color: var(--text);
@@ -271,13 +275,26 @@
       transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
 
+    input[type="text"] {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      font-size: 0.86rem;
+    }
+
+    select:disabled,
+    input:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
     textarea {
       resize: vertical;
       min-height: 84px;
     }
 
     textarea:focus,
-    input[type="number"]:focus {
+    input[type="number"]:focus,
+    input[type="text"]:focus,
+    select:focus {
       outline: none;
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(94, 234, 212, 0.16);
@@ -388,6 +405,132 @@
       color: var(--danger);
       font-size: 0.88rem;
       word-break: break-word;
+    }
+
+    .alert.ok {
+      background: rgba(134, 239, 172, 0.1);
+      border-color: rgba(134, 239, 172, 0.4);
+      color: var(--ok);
+    }
+
+    .alert.info {
+      background: rgba(94, 234, 212, 0.08);
+      border-color: rgba(94, 234, 212, 0.35);
+      color: var(--text);
+    }
+
+    .alert.warn {
+      background: rgba(252, 211, 77, 0.08);
+      border-color: rgba(252, 211, 77, 0.35);
+      color: var(--warn);
+    }
+
+    .field-hint {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.78rem;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+
+    .field-hint.warn { color: var(--warn); }
+
+    /* ---- Configuracion del servidor ---- */
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 12px;
+      margin-bottom: 14px;
+    }
+
+    .status-item {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      background: rgba(14, 22, 41, 0.6);
+      min-width: 0;
+    }
+
+    .status-label {
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .status-value {
+      font-size: 0.9rem;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .config-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+      gap: 12px 14px;
+      align-items: start;
+    }
+
+    .config-grid .field { margin-bottom: 0; }
+
+    .config-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .secondary,
+    .ghost {
+      border-radius: 11px;
+      padding: 11px 16px;
+      font: inherit;
+      font-weight: 700;
+      font-size: 0.9rem;
+      cursor: pointer;
+      transition: filter 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
+    }
+
+    .secondary {
+      border: none;
+      color: var(--accent-ink);
+      background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+      box-shadow: 0 10px 22px rgba(45, 212, 191, 0.18);
+    }
+
+    .secondary:hover:not(:disabled) { filter: brightness(1.06); }
+    .secondary:focus-visible { outline: 3px solid rgba(94, 234, 212, 0.4); outline-offset: 2px; }
+
+    .ghost {
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      background: transparent;
+    }
+
+    .ghost:hover:not(:disabled) { border-color: var(--accent); }
+
+    .secondary:disabled,
+    .ghost:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    .secondary.loading::after {
+      content: "";
+      display: inline-block;
+      width: 13px;
+      height: 13px;
+      margin-left: 9px;
+      border: 2px solid rgba(5, 46, 43, 0.35);
+      border-top-color: var(--accent-ink);
+      border-radius: 50%;
+      vertical-align: -2px;
+      animation: spin 0.8s linear infinite;
     }
 
     /* ---- Resultados ---- */
@@ -516,8 +659,13 @@
 
     @media (max-width: 860px) {
       .layout { grid-template-columns: 1fr; }
+      .config-grid { grid-template-columns: 1fr; }
       body { padding: 18px 12px 30px; }
       .card { padding: 16px; }
+    }
+
+    @media (max-width: 560px) {
+      .status-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -593,6 +741,58 @@
       </section>
     </main>
 
+    <section class="card config-card" aria-labelledby="config-title">
+      <h2 id="config-title">Servidor: dispositivo y modelo</h2>
+      <div class="status-grid" aria-live="polite">
+        <div class="status-item">
+          <span class="status-label">Dispositivo activo</span>
+          <span id="cfg-active" class="status-value">Consultando...</span>
+        </div>
+        <div class="status-item">
+          <span class="status-label">CUDA</span>
+          <span id="cfg-cuda" class="status-value">Consultando...</span>
+        </div>
+        <div class="status-item">
+          <span class="status-label">PyTorch</span>
+          <span id="cfg-torch" class="status-value">Consultando...</span>
+        </div>
+        <div class="status-item">
+          <span class="status-label">GPU / driver NVIDIA</span>
+          <span id="cfg-gpu" class="status-value">Consultando...</span>
+        </div>
+      </div>
+      <p id="cfg-cuda-note" class="field-hint" hidden></p>
+
+      <div class="config-grid">
+        <div class="field">
+          <label for="device-select">Dispositivo de inferencia</label>
+          <select id="device-select">
+            <option value="auto">auto (usar CUDA si esta disponible)</option>
+            <option value="cpu">cpu (forzar CPU)</option>
+            <option value="cuda">cuda (exigir GPU NVIDIA)</option>
+          </select>
+          <p class="field-hint">
+            Con <code>auto</code> se usa la GPU siempre que torch detecte CUDA, sin depender de la
+            version del driver. Cambiar el dispositivo recarga el modelo.
+          </p>
+        </div>
+        <div class="field">
+          <label for="model-dir-input">Carpeta del modelo</label>
+          <input id="model-dir-input" type="text" spellcheck="false" autocomplete="off" placeholder="Cargando...">
+          <p class="field-hint">
+            Ruta local del modelo base (p. ej. en <code>C:</code> o <code>D:</code>). Si la carpeta no
+            existe en ese equipo, se descarga alli al aplicar. Se guarda en <code>web_config.json</code>.
+          </p>
+        </div>
+      </div>
+
+      <div class="config-actions">
+        <button id="config-btn" class="secondary" type="button">Aplicar y recargar modelo</button>
+        <button id="config-reset-btn" class="ghost" type="button">Usar carpeta por defecto</button>
+      </div>
+      <div id="config-msg" class="alert info" role="status" aria-live="polite" hidden></div>
+    </section>
+
     <section class="card" aria-labelledby="res-title">
       <h2 id="res-title"><span class="step" aria-hidden="true">3</span> Resultados</h2>
       <div id="empty-results" class="empty-results">
@@ -630,8 +830,9 @@ Content-Type: image/jpeg
       <p>
         Respuesta JSON: <code>{"ok": true, "answer": "...", ...}</code>. Para recibir peticiones desde el
         ESP32 u otro equipo de la red local inicia el servidor con <code>--host 0.0.0.0</code>. Tambien
-        existen <code>POST /api/infer</code> (multipart, con <code>compare_base=true</code> opcional) y
-        <code>GET /api/health</code>.
+        existen <code>POST /api/infer</code> (multipart, con <code>compare_base=true</code> opcional),
+        <code>GET /api/health</code> y <code>GET/POST /api/config</code> (dispositivo y carpeta del
+        modelo; mientras recarga, <code>/api/health</code> responde <code>loaded: false</code>).
       </p>
     </section>
 
@@ -663,12 +864,30 @@ Content-Type: image/jpeg
       var resultMeta = $("result-meta");
       var statusPill = $("status-pill");
       var statusText = $("status-text");
+      var deviceSelect = $("device-select");
+      var modelDirInput = $("model-dir-input");
+      var configBtn = $("config-btn");
+      var configResetBtn = $("config-reset-btn");
+      var configMsg = $("config-msg");
+      var cfgActive = $("cfg-active");
+      var cfgCuda = $("cfg-cuda");
+      var cfgTorch = $("cfg-torch");
+      var cfgGpu = $("cfg-gpu");
+      var cfgCudaNote = $("cfg-cuda-note");
 
       var selectedFile = null;
       var previewUrl = null;
       var busy = false;
       var limits = { maxUploadMb: 20, maxTokensLimit: 512 };
       var defaultAdapterLabel = "Adaptador LoRA";
+      var configBusy = false;
+      var configDirty = false;
+      var reloadingModel = false;
+      var serverReady = false;
+      var currentConfig = null;
+      var healthInFlight = false;
+      var healthQueued = false;
+      var healthTimer = null;
 
       function setStatus(kind, text) {
         statusPill.className = "pill" + (kind ? " " + kind : "");
@@ -698,7 +917,112 @@ Content-Type: image/jpeg
       }
 
       function updateRunButton() {
-        runBtn.disabled = busy || !selectedFile;
+        runBtn.disabled = busy || !selectedFile || !serverReady || reloadingModel;
+      }
+
+      function updateConfigControls() {
+        var locked = configBusy || reloadingModel;
+        deviceSelect.disabled = locked;
+        modelDirInput.disabled = locked;
+        configResetBtn.disabled = locked;
+        configBtn.disabled = locked;
+        configBtn.classList.toggle("loading", locked);
+        configBtn.textContent = locked ? "Recargando modelo..." : "Aplicar y recargar modelo";
+        updateRunButton();
+      }
+
+      function hideConfigMsg() {
+        configMsg.hidden = true;
+        configMsg.textContent = "";
+        configMsg.dataset.kind = "";
+      }
+
+      function showConfigMsg(kind, text) {
+        configMsg.className = "alert " + kind;
+        configMsg.textContent = text;
+        configMsg.dataset.kind = kind;
+        configMsg.hidden = false;
+      }
+
+      function setText(el, text) {
+        if (el) el.textContent = text == null || text === "" ? "-" : String(text);
+      }
+
+      function applyConfigInfo(config, health) {
+        if (!config) return;
+        currentConfig = config;
+        reloadingModel = !!(config.reloading || (health && health.reloading));
+        if (!configDirty) {
+          deviceSelect.value = config.device || "auto";
+          modelDirInput.value = config.model_dir || "";
+        }
+        if (config.default_model_dir) modelDirInput.placeholder = config.default_model_dir;
+
+        var cuda = config.cuda || (health && health.cuda) || {};
+        var applied = config.applied_device || (health && health.device) || null;
+        var activeText;
+        if (applied === "cuda") {
+          activeText = "GPU " + ((cuda.gpu && cuda.gpu.name) || "CUDA");
+        } else if (applied === "cpu") {
+          activeText = "CPU";
+        } else {
+          activeText = "Sin cargar";
+        }
+        if (reloadingModel) activeText = "Recargando... (ultimo: " + activeText + ")";
+        setText(cfgActive, activeText);
+
+        if (cuda.available) {
+          setText(cfgCuda, "Si · CUDA " + (cuda.torch_cuda_version || "detectada"));
+        } else if (cuda.detected) {
+          setText(cfgCuda, "GPU detectada, CUDA no utilizable");
+        } else {
+          setText(cfgCuda, "No detectada");
+        }
+
+        var torchText = cuda.torch_version || (health && health.torch_version) || "no detectado";
+        if (cuda.torch_cuda_version) {
+          torchText += " (build CUDA " + cuda.torch_cuda_version + ")";
+        } else if (cuda.torch_is_cuda_build === false) {
+          torchText += " (CPU)";
+        }
+        setText(cfgTorch, torchText);
+
+        var gpuParts = [];
+        if (cuda.gpu && cuda.gpu.name) {
+          gpuParts.push(cuda.gpu.name);
+        } else if (cuda.nvidia_smi_gpus && cuda.nvidia_smi_gpus.length) {
+          gpuParts.push(cuda.nvidia_smi_gpus.join(", "));
+        } else if (health && health.gpu && health.gpu.name) {
+          gpuParts.push(health.gpu.name);
+        }
+        if (cuda.driver_version) gpuParts.push("driver " + cuda.driver_version);
+        if (cuda.driver_cuda_version) gpuParts.push("CUDA driver " + cuda.driver_cuda_version);
+        setText(cfgGpu, gpuParts.length ? gpuParts.join(" · ") : "No detectada");
+
+        if (!cuda.available && (cuda.reason || cuda.hint)) {
+          cfgCudaNote.textContent = [cuda.reason, cuda.hint].filter(Boolean).join(" ");
+          cfgCudaNote.className = "field-hint warn";
+          cfgCudaNote.hidden = false;
+        } else if (cuda.available && cuda.gpu && cuda.gpu.vram_bytes) {
+          cfgCudaNote.textContent =
+            "VRAM: " + (cuda.gpu.vram_bytes / 1073741824).toFixed(1) + " GiB" +
+            (cuda.device_count > 1 ? " · " + cuda.device_count + " GPUs" : "");
+          cfgCudaNote.className = "field-hint";
+          cfgCudaNote.hidden = false;
+        } else {
+          cfgCudaNote.hidden = true;
+          cfgCudaNote.textContent = "";
+        }
+
+        if (config.reload_error && !configBusy) {
+          if (configMsg.dataset.kind !== "reload-error" && configMsg.dataset.kind !== "apply-error") {
+            showConfigMsg("err", config.reload_error);
+            configMsg.dataset.kind = "reload-error";
+          }
+        } else if (configMsg.dataset.kind === "reload-error") {
+          hideConfigMsg();
+        }
+        updateConfigControls();
       }
 
       function setBusy(value) {
@@ -807,7 +1131,19 @@ Content-Type: image/jpeg
         }
       }
 
+      function scheduleHealth(delay) {
+        if (healthTimer !== null) clearTimeout(healthTimer);
+        healthTimer = setTimeout(refreshHealth, delay);
+      }
+
       async function refreshHealth() {
+        if (healthInFlight) {
+          healthQueued = true;
+          return;
+        }
+        healthInFlight = true;
+        healthQueued = false;
+        var nextDelay = 10000;
         try {
           var res = await fetch("/api/health", { cache: "no-store" });
           if (!res.ok) throw new Error("HTTP " + res.status);
@@ -818,21 +1154,86 @@ Content-Type: image/jpeg
             $("max-size-label").textContent = String(limits.maxUploadMb);
             $("max-tokens").max = String(limits.maxTokensLimit);
           }
+          var cfg = h.config || null;
+          if (cfg) applyConfigInfo(cfg, h);
+          reloadingModel = !!(h.reloading || (cfg && cfg.reloading));
+          serverReady = !!(h.loaded && !reloadingModel);
           defaultAdapterLabel = h.adapter_loaded ? "Adaptador LoRA" : "Modelo base";
-          if (h.loaded) {
+          if (reloadingModel) {
+            setStatus("warn", "Recargando modelo...");
+          } else if (h.loaded) {
             var dev = h.device === "cuda" ? "GPU " + ((h.gpu && h.gpu.name) || "CUDA") : "CPU";
             var suffix = h.adapter_loaded ? " · LoRA" : " · solo base";
             setStatus("ok", dev + " · " + h.dtype + suffix);
+          } else if (h.reload_error) {
+            setStatus("err", "Error al recargar el modelo");
           } else {
             setStatus("warn", "Cargando modelo...");
           }
+          nextDelay = reloadingModel ? 1500 : (h.loaded ? 10000 : 2500);
         } catch (err) {
+          serverReady = false;
           setStatus("err", "Servidor no disponible");
+          nextDelay = 3000;
+        } finally {
+          healthInFlight = false;
+          updateRunButton();
+          updateConfigControls();
+          if (healthQueued) {
+            healthQueued = false;
+            scheduleHealth(300);
+          } else {
+            scheduleHealth(nextDelay);
+          }
+        }
+      }
+
+      async function applyConfig() {
+        if (configBusy || reloadingModel) return;
+        var device = deviceSelect.value;
+        var modelDir = modelDirInput.value.trim();
+        configBusy = true;
+        configDirty = false;
+        hideConfigMsg();
+        updateConfigControls();
+        setStatus("warn", "Recargando modelo...");
+        try {
+          var res = await fetch("/api/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ device: device, model_dir: modelDir }),
+          });
+          var data = null;
+          try { data = await res.json(); } catch (parseErr) { data = null; }
+          if (!res.ok) {
+            throw new Error(formatDetail(data && data.detail, res.status));
+          }
+          configDirty = false;
+          if (data && data.config) applyConfigInfo(data.config, data.health);
+          showConfigMsg("ok", data && data.message ? data.message : "Configuracion aplicada.");
+          if (data && data.warning) configMsg.className = "alert warn";
+        } catch (err) {
+          configDirty = true;
+          showConfigMsg("err", err && err.message ? err.message : String(err));
+          configMsg.dataset.kind = "apply-error";
+          setStatus("err", "Fallo la recarga del modelo");
+        } finally {
+          configBusy = false;
+          updateConfigControls();
+          refreshHealth();
         }
       }
 
       async function runInference() {
         if (busy) return;
+        if (reloadingModel) {
+          showError("El servidor esta recargando el modelo. Espera a que termine.");
+          return;
+        }
+        if (!serverReady) {
+          showError("El modelo aun no esta listo en el servidor.");
+          return;
+        }
         hideError();
         if (!selectedFile) {
           showError("Selecciona una imagen primero.");
@@ -958,9 +1359,22 @@ Content-Type: image/jpeg
         }
       });
 
+      deviceSelect.addEventListener("change", function () {
+        configDirty = true;
+      });
+      modelDirInput.addEventListener("input", function () {
+        configDirty = true;
+      });
+      configResetBtn.addEventListener("click", function () {
+        if (!currentConfig || !currentConfig.default_model_dir) return;
+        modelDirInput.value = currentConfig.default_model_dir;
+        configDirty = true;
+      });
+      configBtn.addEventListener("click", applyConfig);
+
       refreshHealth();
-      setInterval(refreshHealth, 10000);
       updateRunButton();
+      updateConfigControls();
     })();
   </script>
 </body>

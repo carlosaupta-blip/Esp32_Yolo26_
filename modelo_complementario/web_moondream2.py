@@ -10,7 +10,11 @@ Interfaz web local (FastAPI) para Moondream2 + adaptador LoRA.
 - POST /api/infer        : multipart/form-data con la imagen y parametros.
 - POST /api/infer/raw    : bytes crudos de la imagen en el body (ideal para ESP32)
                            + parametros por query string.
-- GET /api/health        : estado del modelo/servidor.
+- GET /api/health        : estado del modelo/servidor (incluye `cuda` y `config`).
+- GET /api/config        : configuracion actual (dispositivo, carpeta del modelo, CUDA).
+- POST /api/config       : cambia dispositivo (`auto`/`cpu`/`cuda`) y/o carpeta del
+                           modelo; recarga el modelo de forma segura y guarda la
+                           eleccion en `web_config.json`.
 
 Uso:
     python web_moondream2.py
@@ -25,7 +29,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import math
+import os
 import sys
 import time
 import traceback
@@ -41,14 +47,16 @@ if str(_SCRIPT_DIR) not in sys.path:
 import moondream_engine as md
 
 UI_PATH = _SCRIPT_DIR / "web_ui.html"
+DEFAULT_CONFIG_PATH = _SCRIPT_DIR / "web_config.json"
 DEFAULT_MAX_UPLOAD_MB = 20
 DEFAULT_MAX_TOKENS_LIMIT = 512
 MAX_PROMPT_CHARS = 2000
+VALID_DEVICES = ("auto", "cpu", "cuda")
 
 try:
     import uvicorn
     from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-    from fastapi.responses import HTMLResponse
+    from fastapi.responses import HTMLResponse, JSONResponse
 
     WEB_IMPORT_ERROR: Optional[BaseException] = None
 except Exception as _exc:  # se informa con un mensaje claro al ejecutar
@@ -84,6 +92,96 @@ class _RequestError(ValueError):
     """Error de validacion de la peticion (se responde 400)."""
 
 
+class _ReloadError(RuntimeError):
+    """Fallo controlado al recargar el modelo (incluye el codigo HTTP sugerido)."""
+
+    def __init__(self, message: str, status_code: int = 500) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def normalize_device(value: Any) -> str:
+    """Devuelve 'auto', 'cpu' o 'cuda'; lanza ValueError si no es valido."""
+    text = str(value if value is not None else "").strip().lower()
+    if text not in VALID_DEVICES:
+        raise ValueError(f"Dispositivo invalido: {value!r}. Usa auto, cpu o cuda.")
+    return text
+
+
+def parse_model_dir(value: Any) -> Path:
+    """Normaliza una ruta de carpeta de modelo (admite ~ y variables de entorno)."""
+    if value is None:
+        return md.default_model_dir()
+    text = str(value).strip()
+    if not text:
+        return md.default_model_dir()
+    text = os.path.expandvars(text)
+    try:
+        path = Path(text).expanduser().resolve()
+    except OSError as exc:
+        raise ValueError(f"Ruta de modelo invalida: {value!r} ({exc}).") from exc
+    if path.exists() and not path.is_dir():
+        raise ValueError(f"La ruta del modelo existe pero no es una carpeta: {path}")
+    return path
+
+
+def _safe_model_dir(value: Any) -> Path:
+    try:
+        return parse_model_dir(value)
+    except ValueError:
+        return md.default_model_dir()
+
+
+def load_saved_web_config(path: Optional[Path] = None) -> dict[str, Any]:
+    """Lee `web_config.json`; devuelve {} si no existe o esta corrupto."""
+    config_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    try:
+        raw_text = config_path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    try:
+        raw = json.loads(raw_text)
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    saved: dict[str, Any] = {}
+    if "device" in raw:
+        try:
+            saved["device"] = normalize_device(raw.get("device"))
+        except ValueError:
+            pass
+    if "model_dir" in raw:
+        try:
+            raw_dir = raw.get("model_dir")
+            if raw_dir is not None and str(raw_dir).strip():
+                saved["model_dir"] = str(parse_model_dir(raw_dir))
+        except ValueError:
+            pass
+    return saved
+
+
+def save_web_config(config: dict[str, Any], path: Optional[Path] = None) -> Path:
+    """Guarda la configuracion de forma atomica en `web_config.json`."""
+    config_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    payload = {
+        "device": normalize_device(config.get("device", "auto")),
+        "model_dir": str(parse_model_dir(config.get("model_dir"))),
+    }
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = config_path.with_name(config_path.name + ".tmp")
+    try:
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, config_path)
+    finally:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+    return config_path
+
+
 def _validate_request(prompt: str, max_tokens: int, temperature: float, top_p: float, limit: int) -> str:
     prompt_clean = str(prompt or "").strip()
     if not prompt_clean:
@@ -114,19 +212,28 @@ def _http_error_from_exception(exc: Exception, engine: Optional[md.MoondreamEngi
     return HTTPException(status_code=500, detail=f"Fallo la inferencia: {type(exc).__name__}: {exc}")
 
 
-def create_app(settings: Optional[WebSettings] = None, engine: Optional[md.MoondreamEngine] = None) -> "FastAPI":
+def create_app(
+    settings: Optional[WebSettings] = None,
+    engine: Optional[md.MoondreamEngine] = None,
+    config_path: Optional[Path] = None,
+) -> "FastAPI":
     """Crea la aplicacion FastAPI.
 
-    Si `engine` se pasa ya cargado, se usa tal cual (el llamador se encarga de
-    cerrarlo). Si es None, el lifespan crea y carga un motor al iniciar y lo
-    cierra al apagar.
+    Si `engine` se pasa ya cargado, se usa tal cual hasta que una recarga lo
+    reemplace; el lifespan cierra el motor activo al apagar en cualquier caso.
+    Si es None, el lifespan crea y carga un motor al iniciar.
     """
     check_web_dependencies()
     settings = settings or WebSettings()
+    try:
+        settings.device = normalize_device(settings.device)
+    except ValueError:
+        settings.device = "auto"
     max_upload_bytes = int(settings.max_upload_mb) * 1024 * 1024
     ui_html = UI_PATH.read_text(encoding="utf-8") if UI_PATH.is_file() else (
         "<h1>Moondream2</h1><p>Falta el archivo web_ui.html junto a web_moondream2.py.</p>"
     )
+    resolved_config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
 
     @asynccontextmanager
     async def lifespan(app_instance: "FastAPI"):
@@ -141,14 +248,16 @@ def create_app(settings: Optional[WebSettings] = None, engine: Optional[md.Moond
             )
             await asyncio.to_thread(eng.load)
             app_instance.state.engine = eng
-            app_instance.state.owns_engine = True
-        else:
-            app_instance.state.owns_engine = False
         try:
             yield
         finally:
-            if getattr(app_instance.state, "owns_engine", False) and app_instance.state.engine is not None:
-                await asyncio.to_thread(app_instance.state.engine.close)
+            current_engine = app_instance.state.engine
+            if current_engine is not None:
+                try:
+                    await asyncio.to_thread(current_engine.close)
+                except Exception:
+                    traceback.print_exc()
+                app_instance.state.engine = None
 
     app = FastAPI(
         title="Moondream2 local",
@@ -159,7 +268,11 @@ def create_app(settings: Optional[WebSettings] = None, engine: Optional[md.Moond
     app.state.settings = settings
     app.state.engine = engine
     app.state.started_at = None
-    app.state.owns_engine = False
+    app.state.reloading = False
+    app.state.last_reload_error = None
+    app.state.config_path = resolved_config_path
+    app.state.engine_gate = asyncio.Lock()
+    app.state.config_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # Utilidades internas
@@ -218,37 +331,187 @@ def create_app(settings: Optional[WebSettings] = None, engine: Optional[md.Moond
         seed: int,
         compare_base: bool,
     ) -> tuple[dict[str, Any], str, float]:
-        eng: Optional[md.MoondreamEngine] = app.state.engine
-        if eng is None or not eng.loaded:
+        if app.state.reloading:
             raise HTTPException(
                 status_code=503,
-                detail="El modelo aun se esta cargando. Intenta de nuevo en unos segundos.",
+                detail="El servidor esta recargando el modelo. Intenta de nuevo en unos segundos.",
             )
         try:
             prompt_clean = _validate_request(prompt, max_tokens, temperature, top_p, settings.max_tokens_limit)
         except _RequestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        started = time.perf_counter()
-        try:
-            result = await asyncio.to_thread(
-                eng.infer,
-                pil_image,
-                prompt_clean,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                seed=seed,
-                compare_base=compare_base,
-                stream=False,
-            )
-        except Exception as exc:
-            http_exc = _http_error_from_exception(exc, eng)
-            if http_exc.status_code >= 500:
-                traceback.print_exc()
-            raise http_exc from exc
+        # El gate impide cerrar el motor mientras una inferencia esta en curso.
+        async with app.state.engine_gate:
+            eng: Optional[md.MoondreamEngine] = app.state.engine
+            if app.state.reloading:
+                raise HTTPException(
+                    status_code=503,
+                    detail="El servidor esta recargando el modelo. Intenta de nuevo en unos segundos.",
+                )
+            if eng is None or not eng.loaded:
+                raise HTTPException(
+                    status_code=503,
+                    detail="El modelo aun se esta cargando. Intenta de nuevo en unos segundos.",
+                )
+            started = time.perf_counter()
+            try:
+                result = await asyncio.to_thread(
+                    eng.infer,
+                    pil_image,
+                    prompt_clean,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    seed=seed,
+                    compare_base=compare_base,
+                    stream=False,
+                )
+            except Exception as exc:
+                http_exc = _http_error_from_exception(exc, eng)
+                if http_exc.status_code >= 500:
+                    traceback.print_exc()
+                raise http_exc from exc
         wall_seconds = time.perf_counter() - started
         return result, prompt_clean, wall_seconds
+
+    def _config_payload() -> dict[str, Any]:
+        eng: Optional[md.MoondreamEngine] = app.state.engine
+        requested_model_dir = _safe_model_dir(settings.model_dir)
+        applied_device = None
+        if eng is not None and eng.device_info is not None:
+            applied_device = eng.device_info.device
+        loaded = bool(eng is not None and eng.loaded)
+        if app.state.reloading:
+            status = "loading"
+        elif loaded:
+            status = "ok"
+        else:
+            status = "loading"
+        return {
+            "device": settings.device,
+            "model_dir": str(requested_model_dir),
+            "default_model_dir": str(md.default_model_dir()),
+            "devices": list(VALID_DEVICES),
+            "applied_device": applied_device,
+            "loaded": loaded and not app.state.reloading,
+            "status": status,
+            "reloading": bool(app.state.reloading),
+            "reload_error": app.state.last_reload_error,
+            "config_path": str(app.state.config_path),
+            "config_saved": app.state.config_path.is_file(),
+            "cuda": md.cuda_status(),
+        }
+
+    def _health_payload() -> dict[str, Any]:
+        eng: Optional[md.MoondreamEngine] = app.state.engine
+        if eng is not None:
+            payload: dict[str, Any] = eng.health()
+        else:
+            payload = {
+                "status": "loading",
+                "loaded": False,
+                "model": md.MODEL_ID,
+                "revision": md.MODEL_REVISION,
+                "model_dir": str(_safe_model_dir(settings.model_dir)),
+                "requested_device": settings.device,
+                "cuda_available": False,
+                "torch_version": md.pkg_version("torch"),
+                "torch_cuda_version": md.torch_cuda_build_version(),
+                "cuda": md.cuda_status(),
+                "device": None,
+                "dtype": None,
+                "gpu": None,
+                "adapter_loaded": False,
+                "adapter": None,
+                "loaded_at": None,
+                "uptime_seconds": None,
+                "versions": md.versions_dict(),
+            }
+        if app.state.reloading:
+            payload["loaded"] = False
+            payload["status"] = "loading"
+        payload["reloading"] = bool(app.state.reloading)
+        payload["reload_error"] = app.state.last_reload_error
+        started_at = app.state.started_at
+        payload["uptime_seconds"] = round(time.time() - started_at, 1) if started_at else payload.get("uptime_seconds")
+        payload["server"] = {
+            "max_upload_mb": settings.max_upload_mb,
+            "max_tokens_limit": settings.max_tokens_limit,
+            "compare_base_default": False,
+        }
+        payload["config"] = _config_payload()
+        payload["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        return payload
+
+    def _config_error(status_code: int, message: str) -> JSONResponse:
+        return JSONResponse(
+            status_code=status_code,
+            content={"ok": False, "detail": message, "config": _config_payload()},
+        )
+
+    async def _reload_engine(new_device: str, new_model_dir: Path) -> md.MoondreamEngine:
+        old_device = settings.device
+        old_model_dir = settings.model_dir
+        # Validacion previa sin tocar el motor actual: si el dispositivo pedido
+        # no es utilizable (p. ej. cuda sin GPU), se informa de inmediato.
+        try:
+            await asyncio.to_thread(md.resolve_device, new_device)
+        except ValueError as exc:
+            raise _ReloadError(str(exc), 400) from exc
+        except RuntimeError as exc:
+            raise _ReloadError(str(exc), 409) from exc
+        except Exception as exc:
+            raise _ReloadError(f"No se pudo validar el dispositivo {new_device!r}: {exc}", 409) from exc
+        # Preparar la carpeta del modelo (si falta, se descarga) ANTES de cerrar
+        # el motor actual, para que un fallo de descarga no deje el servidor sin modelo.
+        try:
+            await asyncio.to_thread(md.ensure_model_dir, new_model_dir)
+        except Exception as exc:
+            raise _ReloadError(f"No se pudo preparar la carpeta del modelo: {exc}", 500) from exc
+
+        async with app.state.engine_gate:
+            old_engine = app.state.engine
+            if old_engine is not None:
+                try:
+                    await asyncio.to_thread(old_engine.close)
+                except Exception:
+                    traceback.print_exc()
+            app.state.engine = None
+            new_engine = md.MoondreamEngine(
+                model_dir=new_model_dir,
+                adapter=settings.adapter,
+                extract_dir=settings.extract_dir,
+                device=new_device,
+                use_adapter=settings.use_adapter,
+            )
+            try:
+                await asyncio.to_thread(new_engine.load)
+            except Exception as exc:
+                traceback.print_exc()
+                try:
+                    new_engine.close()
+                except Exception:
+                    pass
+                restore_note = ""
+                try:
+                    restored = md.MoondreamEngine(
+                        model_dir=old_model_dir,
+                        adapter=settings.adapter,
+                        extract_dir=settings.extract_dir,
+                        device=old_device,
+                        use_adapter=settings.use_adapter,
+                    )
+                    await asyncio.to_thread(restored.load)
+                    app.state.engine = restored
+                    restore_note = " Se restauro el modelo con la configuracion anterior."
+                except Exception as restore_exc:
+                    traceback.print_exc()
+                    restore_note = f" No se pudo restaurar la configuracion anterior: {restore_exc}"
+                message = f"Fallo la carga del modelo: {type(exc).__name__}: {exc}.{restore_note}"
+                raise _ReloadError(message, 500) from exc
+            app.state.engine = new_engine
+            return new_engine
 
     def _build_payload(
         result: dict[str, Any],
@@ -289,19 +552,91 @@ def create_app(settings: Optional[WebSettings] = None, engine: Optional[md.Moond
 
     @app.get("/api/health")
     async def api_health() -> dict[str, Any]:
-        eng: Optional[md.MoondreamEngine] = app.state.engine
-        payload: dict[str, Any] = (
-            eng.health() if eng is not None else {"status": "starting", "loaded": False, "adapter_loaded": False}
-        )
-        started_at = app.state.started_at
-        payload["uptime_seconds"] = round(time.time() - started_at, 1) if started_at else payload.get("uptime_seconds")
-        payload["server"] = {
-            "max_upload_mb": settings.max_upload_mb,
-            "max_tokens_limit": settings.max_tokens_limit,
-            "compare_base_default": False,
-        }
-        payload["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        return _health_payload()
+
+    @app.get("/api/config")
+    async def api_get_config() -> dict[str, Any]:
+        payload = _config_payload()
+        payload["ok"] = True
+        payload["health"] = _health_payload()
         return payload
+
+    @app.post("/api/config")
+    async def api_set_config(request: Request) -> Any:
+        if app.state.reloading:
+            return _config_error(409, "Ya hay una recarga del modelo en curso. Espera a que termine.")
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return _config_error(400, f"El cuerpo debe ser JSON valido: {exc}")
+        if not isinstance(body, dict):
+            return _config_error(400, "El cuerpo debe ser un objeto JSON con 'device' y/o 'model_dir'.")
+
+        async with app.state.config_lock:
+            if app.state.reloading:
+                return _config_error(409, "Ya hay una recarga del modelo en curso. Espera a que termine.")
+            app.state.last_reload_error = None
+            try:
+                if "device" in body and body.get("device") is not None:
+                    new_device = normalize_device(body.get("device"))
+                else:
+                    new_device = settings.device
+            except ValueError as exc:
+                return _config_error(400, str(exc))
+            try:
+                if "model_dir" in body:
+                    new_model_dir = parse_model_dir(body.get("model_dir"))
+                else:
+                    new_model_dir = parse_model_dir(settings.model_dir)
+            except ValueError as exc:
+                return _config_error(400, str(exc))
+
+            current_model_dir = _safe_model_dir(settings.model_dir)
+            current_engine = app.state.engine
+            changed = (new_device != settings.device) or (new_model_dir != current_model_dir)
+            if not changed and current_engine is not None and current_engine.loaded:
+                payload = _config_payload()
+                payload["ok"] = True
+                payload["changed"] = False
+                payload["message"] = "La configuracion no cambio; no se recargo el modelo."
+                return payload
+
+            app.state.reloading = True
+            try:
+                await _reload_engine(new_device, new_model_dir)
+            except _ReloadError as exc:
+                message = str(exc)
+                app.state.last_reload_error = message
+                return _config_error(exc.status_code, message)
+            except Exception as exc:
+                traceback.print_exc()
+                message = f"Error inesperado al recargar el modelo: {type(exc).__name__}: {exc}"
+                app.state.last_reload_error = message
+                return _config_error(500, message)
+            finally:
+                app.state.reloading = False
+
+            settings.device = new_device
+            settings.model_dir = new_model_dir
+            save_warning: Optional[str] = None
+            try:
+                save_web_config({"device": settings.device, "model_dir": str(new_model_dir)}, app.state.config_path)
+            except Exception as exc:
+                save_warning = f"No se pudo guardar la configuracion en {app.state.config_path}: {exc}"
+                traceback.print_exc()
+            payload = _config_payload()
+            payload["ok"] = True
+            payload["changed"] = True
+            if save_warning:
+                payload["warning"] = save_warning
+                payload["message"] = f"Modelo recargado en {new_device} ({new_model_dir}). Aviso: {save_warning}"
+            else:
+                payload["message"] = (
+                    f"Modelo recargado: dispositivo {new_device} (activo: {payload.get('applied_device')}), "
+                    f"carpeta {new_model_dir}. Configuracion guardada."
+                )
+            payload["health"] = _health_payload()
+            return payload
 
     @app.post("/api/infer")
     async def api_infer(
@@ -415,9 +750,23 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--adapter", default=None, help="ZIP o carpeta del adaptador LoRA (por defecto se busca solo)")
     parser.add_argument("--no-adapter", action="store_true", help="Usar solo el modelo base, sin adaptador LoRA")
     parser.add_argument("--extract-dir", type=Path, default=None, help="Carpeta destino para extraer el ZIP del adaptador")
-    parser.add_argument("--model-dir", type=Path, default=md.default_model_dir(), help="Carpeta local del modelo base")
     parser.add_argument(
-        "--device", choices=("auto", "cpu", "cuda"), default="auto", help="auto elige CUDA si hay GPU disponible"
+        "--model-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Carpeta local del modelo base (por defecto: web_config.json si existe; "
+            f"si no, {md.default_model_dir()})"
+        ),
+    )
+    parser.add_argument(
+        "--device",
+        choices=VALID_DEVICES,
+        default=None,
+        help=(
+            "Dispositivo de inferencia (por defecto: web_config.json si existe; si no, auto: "
+            "usa CUDA si torch la detecta)"
+        ),
     )
     parser.add_argument(
         "--max-upload-mb",
@@ -448,19 +797,41 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f'  "{sys.executable}" -m pip install -r "{_SCRIPT_DIR / "requirements.txt"}"', file=sys.stderr)
         return 2
 
+    # Precedencia: argumento explicito de CLI > web_config.json > valor por defecto.
+    saved = load_saved_web_config(DEFAULT_CONFIG_PATH)
+    device_source = "por defecto (auto)"
+    if args.device is not None:
+        device = args.device
+        device_source = "argumento --device"
+    elif "device" in saved:
+        device = saved["device"]
+        device_source = f"guardado en {DEFAULT_CONFIG_PATH.name}"
+    else:
+        device = "auto"
+    model_dir_source = "por defecto"
+    if args.model_dir is not None:
+        model_dir: Optional[Path] = args.model_dir
+        model_dir_source = "argumento --model-dir"
+    elif "model_dir" in saved:
+        model_dir = Path(saved["model_dir"])
+        model_dir_source = f"guardado en {DEFAULT_CONFIG_PATH.name}"
+    else:
+        model_dir = md.default_model_dir()
     settings = WebSettings(
         host=args.host,
         port=args.port,
-        model_dir=args.model_dir,
+        model_dir=model_dir,
         adapter=args.adapter,
         extract_dir=args.extract_dir,
-        device=args.device,
+        device=device,
         use_adapter=not args.no_adapter,
         max_upload_mb=args.max_upload_mb,
         max_tokens_limit=args.max_tokens_limit,
     )
 
     print("Iniciando servidor web de Moondream2 (modelo complementario)...", flush=True)
+    print(f"Dispositivo solicitado : {device} ({device_source})", flush=True)
+    print(f"Carpeta del modelo     : {model_dir} ({model_dir_source})", flush=True)
     print("Cargando el modelo una sola vez antes de aceptar peticiones (puede tardar unos minutos)...", flush=True)
     engine = md.MoondreamEngine(
         model_dir=settings.model_dir,

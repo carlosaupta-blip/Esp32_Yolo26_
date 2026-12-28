@@ -518,6 +518,13 @@ El firmware guarda la configuración y comprueba la disponibilidad del servidor 
 - El HUD del panel muestra `Moondream2: Conectado` en verde o `Desconectado` en gris.
 - Para que el servidor sea accesible desde la LAN, `web_moondream2.py` debe arrancarse
   con `--host 0.0.0.0`.
+- La interfaz web de Moondream2 (`GET /`) incluye la tarjeta **Servidor: dispositivo y
+  modelo**: muestra si CUDA está disponible (detección automática con `auto`, sin depender
+  de la versión del driver), permite elegir `auto`/`cpu`/`cuda` y cambiar la carpeta del
+  modelo (p. ej. `C:` en un equipo y `D:` en otro) y lo guarda en `modelo_complementario/web_config.json`
+  (no versionado). Al aplicar, el servidor recarga el modelo y responde `/api/health` con
+  `loaded: false`/`status: "loading"` durante la recarga, así que el firmware lo ve como
+  **Desconectado** y vuelve a conectar al terminar; el contrato HTTP no cambió.
 
 Endpoints del panel:
 

@@ -4,16 +4,19 @@
 Instalador automatico de dependencias de Moondream2 (CPU o GPU NVIDIA CUDA).
 
 Que hace al ejecutarlo:
-1. Detecta si hay GPU NVIDIA y que version de CUDA soporta el driver (nvidia-smi).
-2. Decide el torch adecuado:
-   - Con GPU NVIDIA: instala torch==2.11.0+<cu130|cu128|cu126> desde el indice
-     oficial de PyTorch que corresponda a la version de CUDA del driver.
-   - Sin GPU NVIDIA: instala torch==2.11.0 (CPU) SOLO si no hay torch instalado;
-     si ya hay torch (por ejemplo 2.11.0+cpu) no lo toca.
-3. Instala las demas dependencias de requirements.txt (transformers, peft,
+1. Detecta si hay GPU NVIDIA y que version de CUDA soporta el driver
+   (`nvidia-smi`, compartido con el motor via `cuda_probe.py`).
+2. Si ya hay un `torch` CUDA que funciona en este equipo (se comprueba en un
+   subproceso con `torch.cuda.is_available()`), se CONSERVA sin reinstalarlo,
+   sin importar su version exacta.
+3. Si hay GPU NVIDIA y el torch instalado no usa CUDA, instala
+   `torch==2.11.0+<cu130|cu128|cu126>` segun el driver. Cualquier driver CUDA
+   13.x (incluido 13.3) usa `cu130` por compatibilidad de version menor.
+4. Sin GPU NVIDIA: instala `torch==2.11.0` (CPU) SOLO si no hay torch instalado.
+5. Instala las demas dependencias de requirements.txt (transformers, peft,
    fastapi, uvicorn, python-multipart, etc.).
-4. Verifica que torch y las librerias cargan correctamente e informa si CUDA
-   quedo disponible.
+6. Verifica que torch y las librerias cargan correctamente e informa si CUDA
+   quedo disponible, con el build CUDA de torch y la GPU detectada.
 
 Uso:
     python instalar_dependencias.py            # instala segun lo detectado
@@ -27,15 +30,12 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
-import os
 import platform
-import re
-import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -44,6 +44,11 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import cuda_probe
+
 REQUIREMENTS_PATH = SCRIPT_DIR / "requirements.txt"
 
 TORCH_VERSION = "2.11.0"
@@ -70,112 +75,31 @@ class GpuInfo:
 
 
 def find_nvidia_smi() -> Optional[str]:
-    exe = shutil.which("nvidia-smi")
-    if exe:
-        return exe
-    if os.name == "nt":
-        candidates = [
-            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
-            Path(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"),
-        ]
-    else:
-        candidates = [
-            Path("/usr/bin/nvidia-smi"),
-            Path("/usr/local/nvidia/bin/nvidia-smi"),
-            Path("/usr/local/bin/nvidia-smi"),
-        ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    return cuda_probe.find_nvidia_smi()
 
 
 def detect_gpu() -> Optional[GpuInfo]:
     """Devuelve GpuInfo si nvidia-smi reporta una GPU NVIDIA; si no, None."""
-    exe = find_nvidia_smi()
-    if exe is None:
+    info = cuda_probe.detect_nvidia_smi(force=True)
+    if not info.gpu_detected:
         return None
-
-    names: list[str] = []
-    total_mb: Optional[int] = None
-    driver: Optional[str] = None
-    cuda_version: Optional[tuple[int, int]] = None
-    cuda_raw: Optional[str] = None
-
-    # Salida completa: contiene "CUDA Version: X.Y" y "Driver Version: Z".
-    try:
-        full = subprocess.run(
-            [exe], capture_output=True, text=True, timeout=20, encoding="utf-8", errors="replace"
-        )
-        out = (full.stdout or "") + "\n" + (full.stderr or "")
-        match = re.search(r"CUDA Version:\s*([0-9]+)\.([0-9]+)", out)
-        if match:
-            cuda_version = (int(match.group(1)), int(match.group(2)))
-            cuda_raw = f"{match.group(1)}.{match.group(2)}"
-        match_drv = re.search(r"Driver Version:\s*([0-9.]+)", out)
-        if match_drv:
-            driver = match_drv.group(1)
-    except Exception:
-        pass
-
-    # Formato CSV estable para nombre / VRAM / driver.
-    try:
-        query = subprocess.run(
-            [exe, "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            encoding="utf-8",
-            errors="replace",
-        )
-        if query.returncode == 0:
-            for line in (query.stdout or "").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                parts = [part.strip() for part in line.split(",")]
-                if parts and parts[0]:
-                    names.append(parts[0])
-                if len(parts) >= 2 and total_mb is None:
-                    try:
-                        total_mb = int(float(parts[1]))
-                    except ValueError:
-                        pass
-                if len(parts) >= 3 and not driver and parts[2]:
-                    driver = parts[2]
-    except Exception:
-        pass
-
-    if not names and cuda_version is None:
-        # nvidia-smi existe pero no pudo comunicarse con el driver/GPU.
-        return None
-    if not names:
-        names = ["GPU NVIDIA"]
     return GpuInfo(
-        names=names,
-        total_memory_mb=total_mb,
-        driver_version=driver,
-        cuda_version=cuda_version,
-        cuda_version_raw=cuda_raw,
-        source=exe,
+        names=list(info.gpus) or ["GPU NVIDIA"],
+        total_memory_mb=info.total_memory_mb,
+        driver_version=info.driver_version,
+        cuda_version=info.cuda_version,
+        cuda_version_raw=info.cuda_version_raw,
+        source=info.exe or "nvidia-smi",
     )
 
 
 def choose_cuda_tag(cuda_version: Optional[tuple[int, int]]) -> Optional[str]:
     """Elige el indice CUDA de PyTorch segun la version de CUDA del driver.
 
-    Si no se pudo leer la version de CUDA pero hay GPU, usa cu126 (compatible
-    con drivers CUDA 12.x). Devuelve None si el driver es anterior a CUDA 12.1.
+    Ver `cuda_probe.choose_cuda_tag`: CUDA 13.x -> cu130, 12.8+ -> cu128,
+    12.1+ -> cu126, anterior -> None.
     """
-    if cuda_version is None:
-        return "cu126"
-    if cuda_version >= (13, 0):
-        return "cu130"
-    if cuda_version >= (12, 8):
-        return "cu128"
-    if cuda_version >= (12, 1):
-        return "cu126"
-    return None
+    return cuda_probe.choose_cuda_tag(cuda_version)
 
 
 def installed_torch_version() -> Optional[str]:
@@ -185,6 +109,75 @@ def installed_torch_version() -> Optional[str]:
         return None
     except Exception:
         return None
+
+
+RUNTIME_PROBE_CODE = r"""
+import json
+res = {
+    "ok": False,
+    "torch": None,
+    "torch_cuda_build": None,
+    "cuda_available": False,
+    "device_count": 0,
+    "error": None,
+}
+try:
+    import torch
+    res["torch"] = str(torch.__version__)
+    build = getattr(getattr(torch, "version", None), "cuda", None)
+    res["torch_cuda_build"] = str(build) if build else None
+    available = bool(torch.cuda.is_available())
+    res["cuda_available"] = available
+    if available:
+        res["device_count"] = int(torch.cuda.device_count())
+    res["ok"] = True
+except Exception as exc:
+    res["error"] = "%s: %s" % (type(exc).__name__, exc)
+print("RUNTIME_PROBE_JSON=" + json.dumps(res, ensure_ascii=False))
+"""
+
+
+def probe_torch_cuda_runtime(timeout: float = 90.0) -> dict[str, Any]:
+    """Comprueba en un subproceso si el torch instalado usa CUDA de verdad.
+
+    Importar torch en el propio proceso del instalador inicializaria CUDA y
+    dejaria el estado cargado antes de decidir; el subproceso lo aísla y
+    devuelve el resultado aunque torch falle al importar.
+    """
+    result: dict[str, Any] = {
+        "ok": False,
+        "torch": None,
+        "torch_cuda_build": None,
+        "cuda_available": False,
+        "device_count": 0,
+        "error": None,
+    }
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", RUNTIME_PROBE_CODE],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return result
+    for line in reversed((proc.stdout or "").splitlines()):
+        line = line.strip()
+        if line.startswith("RUNTIME_PROBE_JSON="):
+            try:
+                data = json.loads(line.split("=", 1)[1])
+                if isinstance(data, dict):
+                    result.update(data)
+                return result
+            except Exception as exc:
+                result["error"] = f"JSON invalido: {exc}"
+                return result
+    detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+    result["error"] = detail[-1][:300] if detail else f"codigo de salida {proc.returncode}"
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +193,7 @@ class InstallPlan:
     requirements_command: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    torch_runtime: Optional[dict[str, Any]] = None
 
 
 def _pip_base(python_exe: str) -> list[str]:
@@ -214,6 +208,7 @@ def build_plan(
     requirements_path: Path = REQUIREMENTS_PATH,
     force_cpu: bool = False,
     force_cuda: bool = False,
+    cuda_runtime: Optional[dict[str, Any]] = None,
 ) -> InstallPlan:
     pip = _pip_base(python_exe)
     requirements_command = pip + ["-r", str(requirements_path)]
@@ -248,7 +243,29 @@ def build_plan(
             warnings.append(message + " Se usara torch CPU.")
         else:
             desired = f"{TORCH_VERSION}+{tag}"
-            if installed_torch == desired:
+            runtime_ok = bool(
+                cuda_runtime and cuda_runtime.get("ok") and cuda_runtime.get("cuda_available")
+            )
+            if runtime_ok:
+                runtime_torch = cuda_runtime.get("torch") or installed_torch
+                build = cuda_runtime.get("torch_cuda_build") or "desconocido"
+                devices = cuda_runtime.get("device_count")
+                notes.append(
+                    f"torch {runtime_torch} ya usa CUDA correctamente en este equipo "
+                    f"(build CUDA {build}"
+                    + (f", {devices} GPU(s)" if devices else "")
+                    + "); se conserva sin reinstalar."
+                )
+                return InstallPlan(
+                    gpu=gpu,
+                    installed_torch=installed_torch,
+                    torch_action="keep",
+                    requirements_command=requirements_command,
+                    notes=notes,
+                    warnings=warnings,
+                    torch_runtime=cuda_runtime,
+                )
+            if installed_torch == desired and cuda_runtime is None:
                 notes.append(f"torch {installed_torch} ya esta instalado con CUDA ({tag}); no se modifica.")
                 return InstallPlan(
                     gpu=gpu,
@@ -260,10 +277,24 @@ def build_plan(
                     warnings=warnings,
                 )
             notes.append(
-                f"GPU NVIDIA detectada: se instalara torch {desired} desde el indice CUDA {tag}."
+                f"GPU NVIDIA detectada: se instalara torch {desired} desde el indice CUDA {tag} "
+                f"(el driver reporta CUDA {gpu.cuda_version_raw or 'desconocida'}; las builds cu130 "
+                "sirven para toda la familia CUDA 13.x)."
             )
             if installed_torch:
-                notes.append(f"torch instalado actualmente: {installed_torch} (sera reemplazado por la version CUDA).")
+                if cuda_runtime is not None and cuda_runtime.get("ok"):
+                    notes.append(
+                        f"torch instalado actualmente: {installed_torch} "
+                        f"(build CUDA {cuda_runtime.get('torch_cuda_build') or 'ninguna'}, "
+                        "torch.cuda.is_available()=False; sera reemplazado por la version CUDA)."
+                    )
+                elif cuda_runtime is not None and cuda_runtime.get("error"):
+                    notes.append(
+                        f"torch instalado actualmente: {installed_torch} (la sonda de CUDA fallo: "
+                        f"{cuda_runtime.get('error')}; sera reinstalado como version CUDA)."
+                    )
+                else:
+                    notes.append(f"torch instalado actualmente: {installed_torch} (sera reemplazado por la version CUDA).")
             if gpu.total_memory_mb is not None and gpu.total_memory_mb < 5500:
                 warnings.append(
                     f"La GPU tiene ~{gpu.total_memory_mb} MiB de VRAM; Moondream2 completo en GPU "
@@ -418,10 +449,27 @@ res = {}
 try:
     import torch
     res["torch"] = torch.__version__
-    res["cuda_available"] = bool(torch.cuda.is_available())
-    res["cuda_device"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+    res["torch_cuda_build"] = getattr(getattr(torch, "version", None), "cuda", None)
+    available = bool(torch.cuda.is_available())
+    res["cuda_available"] = available
+    res["cuda_device_count"] = int(torch.cuda.device_count()) if available else 0
+    if available:
+        res["cuda_device"] = torch.cuda.get_device_name(0)
+        try:
+            major, minor = torch.cuda.get_device_capability(0)
+            res["cuda_capability"] = "sm_%d%d" % (major, minor)
+        except Exception:
+            res["cuda_capability"] = None
+    else:
+        res["cuda_device"] = None
+        res["cuda_capability"] = None
 except Exception as exc:
     res["torch"] = "ERROR: %s: %s" % (type(exc).__name__, exc)
+    res["torch_cuda_build"] = None
+    res["cuda_available"] = False
+    res["cuda_device_count"] = 0
+    res["cuda_device"] = None
+    res["cuda_capability"] = None
 for mod in ("transformers", "peft", "accelerate", "tokenizers", "safetensors", "huggingface_hub", "PIL", "numpy", "fastapi", "uvicorn", "multipart"):
     try:
         m = importlib.import_module(mod)
@@ -462,19 +510,30 @@ def verify_installation(expect_cuda: bool) -> bool:
         print(f"[AVISO] La verificacion no devolvio JSON. stderr: {(proc.stderr or '').strip()[:500]}")
         return False
     for key, value in data.items():
-        print(f"  {key:<16}: {value}")
+        print(f"  {key:<18}: {value}")
     torch_ok = not str(data.get("torch", "")).startswith("ERROR")
     cuda_available = bool(data.get("cuda_available"))
+    torch_cuda_build = data.get("torch_cuda_build")
     print("-" * 78)
     if not torch_ok:
         print("[AVISO] torch no se pudo importar; revisa el error de arriba.")
     elif expect_cuda and not cuda_available:
+        detail = f" (build CUDA de torch: {torch_cuda_build})" if torch_cuda_build else ""
         print(
-            "[AVISO] Se instalo torch CUDA pero torch.cuda.is_available() es False. "
-            "Reinicia la terminal, verifica el driver NVIDIA o ejecuta de nuevo el instalador."
+            f"[AVISO] Se esperaba CUDA pero torch.cuda.is_available() es False{detail}. "
+            "Reinicia la terminal, verifica el driver NVIDIA (nvidia-smi) o ejecuta de nuevo "
+            "el instalador; la interfaz web mostrara el diagnostico en /api/health."
         )
     elif cuda_available:
-        print(f"[OK] CUDA disponible: {data.get('cuda_device')}")
+        dev = data.get("cuda_device")
+        cap = data.get("cuda_capability")
+        count = data.get("cuda_device_count")
+        build = torch_cuda_build or "desconocido"
+        extra = f", {cap}" if cap else ""
+        print(
+            f"[OK] CUDA disponible: {dev}{extra} | build CUDA de torch: {build}"
+            + (f" | {count} GPU(s)" if count else "")
+        )
     else:
         print("[OK] torch listo en CPU (sin CUDA disponible).")
     missing = [k for k, v in data.items() if isinstance(v, str) and v.startswith("FALTA")]
@@ -507,6 +566,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     gpu = detect_gpu()
     installed = installed_torch_version()
+    cuda_runtime: Optional[dict[str, Any]] = None
+    if gpu is not None and installed is not None and not args.cpu:
+        print("Comprobando si el torch instalado ya usa CUDA en este equipo...", flush=True)
+        cuda_runtime = probe_torch_cuda_runtime()
     plan = build_plan(
         gpu,
         installed,
@@ -514,6 +577,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         requirements_path=REQUIREMENTS_PATH,
         force_cpu=args.cpu,
         force_cuda=args.cuda,
+        cuda_runtime=cuda_runtime,
     )
     print_plan(plan, python_exe=sys.executable)
 
@@ -542,7 +606,14 @@ def main(argv: Optional[list[str]] = None) -> int:
             return rc
 
     expect_cuda = plan.torch_action == "install_cuda" or (
-        plan.torch_action == "keep" and gpu is not None and not args.cpu and installed is not None and "+cu" in installed.lower()
+        plan.torch_action == "keep"
+        and gpu is not None
+        and not args.cpu
+        and installed is not None
+        and (
+            "+cu" in installed.lower()
+            or bool(cuda_runtime and cuda_runtime.get("cuda_available"))
+        )
     )
     ok = verify_installation(expect_cuda=expect_cuda)
     print("\nInstalacion finalizada." if ok else "\nInstalacion finalizada con advertencias (revisa los mensajes de arriba).")

@@ -48,6 +48,10 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import cuda_probe
 
 MODEL_ID = "vikhyatk/moondream2"
 MODEL_REVISION = "2025-06-21"
@@ -94,6 +98,8 @@ REQUIRED_MODEL_FILES = (
     "image_crops.py",
     "model.safetensors",
 )
+
+torch: Any = None
 
 try:
     import numpy as _np  # noqa: F401  (lo usa el codigo remoto de Moondream)
@@ -200,6 +206,165 @@ def versions_dict() -> dict[str, Optional[str]]:
     }
 
 
+def _torch_module() -> Any:
+    return torch if torch is not None else None
+
+
+def torch_cuda_build_version() -> Optional[str]:
+    """Version de CUDA con la que se compilo torch (p. ej. '13.0'), o None si es CPU."""
+    torch_mod = _torch_module()
+    if torch_mod is None:
+        return None
+    try:
+        value = getattr(getattr(torch_mod, "version", None), "cuda", None)
+    except Exception:
+        value = None
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _torch_version_label() -> Optional[str]:
+    if torch is not None:
+        try:
+            return str(torch.__version__)
+        except Exception:
+            pass
+    return pkg_version("torch")
+
+
+def _install_command_hint(*extra: str) -> str:
+    parts = [f'"{sys.executable}"', f'"{SCRIPT_DIR / "instalar_dependencias.py"}"']
+    parts.extend(str(item) for item in extra if item)
+    return "Ejecuta: " + " ".join(parts)
+
+
+def cuda_status() -> dict[str, Any]:
+    """Estado detallado de CUDA: build de torch, GPU activa y driver/nvidia-smi.
+
+    La deteccion de disponibilidad es la de PyTorch (`torch.cuda.is_available()`),
+    independiente de la version exacta de CUDA del driver: si torch puede usar
+    la GPU, `available` es True y `auto` ejecuta en CUDA. Cuando no esta
+    disponible se incluyen `reason` y `hint` con el diagnostico y el comando
+    sugerido. Nunca lanza excepcion.
+    """
+    torch_mod = _torch_module()
+    torch_version = _torch_version_label()
+    torch_cuda_version = torch_cuda_build_version()
+    is_cuda_build = torch_cuda_version is not None
+    smi = cuda_probe.detect_nvidia_smi()
+
+    available = False
+    device_count = 0
+    torch_error: Optional[str] = None
+    gpu: Optional[dict[str, Any]] = None
+
+    if torch_mod is not None:
+        try:
+            available = bool(torch_mod.cuda.is_available())
+        except Exception as exc:
+            available = False
+            torch_error = f"{type(exc).__name__}: {exc}"
+        if available:
+            try:
+                device_count = int(torch_mod.cuda.device_count())
+            except Exception as exc:
+                device_count = 0
+                torch_error = f"{type(exc).__name__}: {exc}"
+            try:
+                index = torch_mod.cuda.current_device()
+                props = torch_mod.cuda.get_device_properties(index)
+                capability: Optional[list[int]] = None
+                try:
+                    major, minor = torch_mod.cuda.get_device_capability(index)
+                    capability = [int(major), int(minor)]
+                except Exception:
+                    capability = None
+                gpu = {
+                    "name": str(props.name),
+                    "vram_bytes": int(props.total_memory),
+                    "compute_capability": capability,
+                }
+            except Exception as exc:
+                if torch_error is None:
+                    torch_error = f"{type(exc).__name__}: {exc}"
+
+    recommended_tag: Optional[str] = None
+    if smi.gpu_detected:
+        recommended_tag = cuda_probe.choose_cuda_tag(smi.cuda_version)
+
+    reason: Optional[str] = None
+    hint: Optional[str] = None
+    if available:
+        reason = None
+        hint = None
+    elif torch_mod is None:
+        detail = f" ({type(IMPORT_ERROR).__name__}: {IMPORT_ERROR})" if IMPORT_ERROR is not None else ""
+        reason = f"No se pudo importar torch{detail}."
+        hint = _install_command_hint("--cuda" if smi.gpu_detected else "")
+    elif not is_cuda_build:
+        if smi.gpu_detected:
+            reason = (
+                f"torch {torch_version} instalado es una compilacion CPU (sin CUDA); nvidia-smi detecta "
+                f"{smi.display_name} (driver {smi.driver_version or 'desconocido'}, "
+                f"CUDA {smi.cuda_version_raw or 'desconocida'})."
+            )
+        else:
+            reason = (
+                f"torch {torch_version} instalado es una compilacion CPU (sin CUDA) "
+                "y no se detecta GPU NVIDIA."
+            )
+        hint = _install_command_hint("--cuda" if smi.gpu_detected else "")
+    elif smi.gpu_detected:
+        driver_tuple = smi.cuda_version
+        runtime_tuple = cuda_probe.parse_version(torch_cuda_version)
+        if driver_tuple is not None and runtime_tuple is not None and driver_tuple < runtime_tuple:
+            reason = (
+                f"El driver NVIDIA reporta CUDA {smi.cuda_version_raw}, pero torch {torch_version} esta "
+                f"compilado con CUDA {torch_cuda_version}; el driver es anterior a lo que requiere torch."
+            )
+            hint = "Actualiza el driver NVIDIA. " + _install_command_hint()
+        else:
+            extra = f" ({torch_error})" if torch_error else ""
+            reason = (
+                f"torch {torch_version} esta compilado con CUDA {torch_cuda_version} y nvidia-smi detecta "
+                f"{smi.display_name} (driver {smi.driver_version or 'desconocido'}, "
+                f"CUDA {smi.cuda_version_raw or 'desconocida'}), pero torch.cuda.is_available() "
+                f"devolvio False{extra}."
+            )
+            hint = (
+                "Reinicia la terminal, cierra apps que usen la GPU y verifica el driver NVIDIA. "
+                + _install_command_hint("--cuda")
+            )
+    else:
+        detail = f" ({smi.error})" if smi.error and smi.error != "nvidia-smi no encontrado" else ""
+        reason = (
+            f"torch {torch_version} esta compilado con CUDA {torch_cuda_version}, pero no se detecto "
+            f"GPU NVIDIA (nvidia-smi no disponible o sin GPU){detail}."
+        )
+        hint = "Instala o actualiza el driver NVIDIA o usa --device cpu. " + _install_command_hint()
+
+    return {
+        "available": available,
+        "detected": bool(available or smi.gpu_detected),
+        "torch_version": torch_version,
+        "torch_cuda_version": torch_cuda_version,
+        "torch_is_cuda_build": is_cuda_build,
+        "torch_error": torch_error,
+        "device_count": device_count,
+        "gpu": gpu,
+        "driver_version": smi.driver_version,
+        "driver_cuda_version": smi.cuda_version_raw,
+        "nvidia_smi": smi.exe,
+        "nvidia_smi_gpus": list(smi.gpus),
+        "nvidia_smi_error": smi.error,
+        "recommended_cuda_tag": recommended_tag,
+        "reason": reason,
+        "hint": hint,
+    }
+
+
 def _nearest_existing_dir(path: Path) -> Path:
     probe = path
     while not probe.exists() and probe != probe.parent:
@@ -277,11 +442,23 @@ def resolve_device(device: str = "auto") -> DeviceInfo:
         use_cuda = cuda_available
     elif requested == "cuda":
         if not cuda_available:
-            raise RuntimeError(
-                "Se solicito --device cuda pero torch no detecta una GPU CUDA utilizable "
-                f"(torch {pkg_version('torch')}). Verifica que tengas GPU NVIDIA, un driver "
-                "actualizado y torch con CUDA instalado (ejecuta: python instalar_dependencias.py)."
-            )
+            status = cuda_status()
+            meta: list[str] = []
+            if status.get("torch_version"):
+                meta.append(f"torch {status['torch_version']}")
+            meta.append(f"CUDA de torch: {status.get('torch_cuda_version') or 'ninguna'}")
+            if status.get("driver_version"):
+                meta.append(f"driver NVIDIA: {status['driver_version']}")
+            if status.get("driver_cuda_version"):
+                meta.append(f"CUDA del driver: {status['driver_cuda_version']}")
+            message = "Se solicito --device cuda pero torch no detecta una GPU CUDA utilizable."
+            if status.get("reason"):
+                message += f" {status['reason']}"
+            if meta:
+                message += f" ({', '.join(meta)})."
+            if status.get("hint"):
+                message += f" {status['hint']}"
+            raise RuntimeError(message)
         use_cuda = True
     else:
         use_cuda = False
@@ -1033,7 +1210,8 @@ class MoondreamEngine:
         }
 
     def health(self) -> dict[str, Any]:
-        cuda_available = bool(torch is not None and torch.cuda.is_available())
+        cuda_info = cuda_status()
+        cuda_available = bool(cuda_info.get("available"))
         data: dict[str, Any] = {
             "status": "ok" if self.loaded else "loading",
             "loaded": self.loaded,
@@ -1042,7 +1220,9 @@ class MoondreamEngine:
             "model_dir": str(self.model_dir or self.model_dir_arg),
             "requested_device": self.requested_device,
             "cuda_available": cuda_available,
-            "torch_version": pkg_version("torch"),
+            "torch_version": cuda_info.get("torch_version") or pkg_version("torch"),
+            "torch_cuda_version": cuda_info.get("torch_cuda_version"),
+            "cuda": cuda_info,
             "device": self.device_info.device if self.device_info else None,
             "dtype": self.device_info.dtype_name if self.device_info else None,
             "gpu": None,
@@ -1075,14 +1255,28 @@ class MoondreamEngine:
         self.device_info = device_info
         for warning in device_info.warnings:
             self._log(f"[AVISO] {warning}")
+        torch_cuda = torch_cuda_build_version()
         if device_info.is_cuda:
             self._log(
                 f"[Dispositivo] CUDA: {device_info.gpu_name} | "
                 f"VRAM {(device_info.vram_bytes or 0) / (1024 ** 3):.2f} GiB | "
-                f"dtype {device_info.dtype_name} | sm_{device_info.compute_capability[0]}{device_info.compute_capability[1]}"
+                f"dtype {device_info.dtype_name} | sm_{device_info.compute_capability[0]}{device_info.compute_capability[1]} | "
+                f"torch {_torch_version_label() or '?'} (CUDA {torch_cuda or '?'})"
             )
         else:
             self._log("[Dispositivo] CPU | dtype bfloat16 (sin GPU CUDA disponible)")
+            status = cuda_status()
+            if status.get("detected") and not status.get("available"):
+                if status.get("reason"):
+                    self._log(f"[AVISO] CUDA no utilizable: {status['reason']}")
+                if status.get("hint"):
+                    self._log(f"[AVISO] {status['hint']}")
+            elif str(self.requested_device).strip().lower() == "cpu" and torch_cuda:
+                self._log(
+                    f"[Dispositivo] CPU solicitado explicitamente con torch compilado con CUDA {torch_cuda} "
+                    f"(driver: {status.get('driver_version') or 'no detectado'}, "
+                    f"CUDA del driver: {status.get('driver_cuda_version') or 'no detectada'})."
+                )
             mem_free, mem_total = available_memory_bytes()
             if mem_free is not None and mem_total is not None and mem_free < MIN_AVAILABLE_RAM_WARN:
                 self._log(

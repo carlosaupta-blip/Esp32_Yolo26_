@@ -173,6 +173,16 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
 - [ ] Volver a encender el servidor: en ≤ 60 s vuelve a `Conectado`.
 - [ ] Guardar la configuración, reiniciar la placa y verificar que persiste y
       reconecta sola.
+- [ ] En la web de Moondream2 (`http://IP_PC:8000/`), la tarjeta **Servidor: dispositivo
+      y modelo** muestra el dispositivo activo y el estado de CUDA; con GPU NVIDIA y el
+      instalador ejecutado debe indicar `CUDA: Si` y dispositivo activo `GPU ...` con
+      `auto` (por ejemplo con driver CUDA 13.3).
+- [ ] Cambiar **Carpeta del modelo** a otra ruta (p. ej. `D:\...`) o cambiar el
+      dispositivo y pulsar **Aplicar y recargar modelo**: el modelo recarga, la web
+      muestra el mensaje de éxito y `web_config.json` guarda la elección; al reiniciar
+      el servidor se respeta esa ruta/dispositivo.
+- [ ] Mientras recarga, `/api/health` devuelve `loaded:false`/`status:"loading"` y el
+      HUD pasa a `Desconectado`; al terminar vuelve a `Conectado` en ≤ 60 s.
 - [ ] Opcional HTTPS: marcar TLS con un servidor con certificado válido; debe
       conectar usando el CA bundle compilado.
 

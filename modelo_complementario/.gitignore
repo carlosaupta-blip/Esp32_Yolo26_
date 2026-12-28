@@ -10,3 +10,7 @@ __pycache__/
 moondream2_qlora/
 moondream2_qlora.zip
 Modelos/
+
+# Configuracion local del servidor web (dispositivo y carpeta del modelo por equipo).
+web_config.json
+web_config.json.tmp
