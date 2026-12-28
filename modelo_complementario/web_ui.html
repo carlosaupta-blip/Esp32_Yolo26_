@@ -118,7 +118,14 @@
     .pill.ok { color: var(--ok); border-color: rgba(134, 239, 172, 0.35); }
     .pill.ok .dot { background: var(--ok); box-shadow: 0 0 0 4px rgba(134, 239, 172, 0.14); }
     .pill.warn { color: var(--warn); border-color: rgba(252, 211, 77, 0.35); }
-    .pill.warn .dot { background: var(--warn); }
+    .pill.warn .dot {
+      background: var(--warn);
+      animation: pulse 1.1s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.75); }
+    }
     .pill.err { color: var(--danger); border-color: var(--danger-border); }
     .pill.err .dot { background: var(--danger); }
 
@@ -395,6 +402,102 @@
     }
 
     @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ---- Progreso de inferencia ---- */
+    .infer-progress {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border: 1px solid rgba(94, 234, 212, 0.35);
+      border-radius: 12px;
+      background: rgba(94, 234, 212, 0.06);
+    }
+
+    .infer-progress-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 10px;
+    }
+
+    .infer-spinner {
+      width: 15px;
+      height: 15px;
+      flex: 0 0 auto;
+      border: 2px solid rgba(94, 234, 212, 0.25);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    .infer-progress-title {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-size: 0.9rem;
+      font-weight: 700;
+    }
+
+    .infer-progress .time {
+      margin-left: auto;
+      color: var(--text);
+      font-size: 0.82rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-track {
+      position: relative;
+      height: 8px;
+      margin-top: 10px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--accent), #818cf8);
+      transition: width 0.15s linear;
+    }
+
+    .progress-track.indeterminate .progress-fill {
+      width: 38%;
+      transition: none;
+      animation: progress-slide 1.25s ease-in-out infinite;
+    }
+
+    @keyframes progress-slide {
+      from { transform: translateX(-110%); }
+      to { transform: translateX(280%); }
+    }
+
+    .infer-progress .field-hint { margin-top: 9px; }
+
+    .infer-preview {
+      margin: 9px 0 0;
+      padding: 8px 10px;
+      border: 1px dashed var(--border);
+      border-radius: 9px;
+      background: rgba(7, 12, 24, 0.65);
+      color: var(--muted);
+      font-size: 0.85rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 4.5em;
+      overflow: hidden;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .progress-track.indeterminate .progress-fill {
+        width: 100%;
+        opacity: 0.5;
+        animation: none;
+      }
+      .infer-spinner { animation-duration: 2s; }
+      .pill.warn .dot { animation: none; }
+    }
 
     .alert {
       margin-top: 12px;
@@ -737,6 +840,18 @@
         </label>
 
         <button id="run-btn" class="primary" type="button" disabled>Ejecutar inferencia</button>
+        <div id="infer-progress" class="infer-progress" hidden>
+          <div class="infer-progress-head">
+            <span class="infer-spinner" aria-hidden="true"></span>
+            <span id="infer-progress-title" class="infer-progress-title" role="status" aria-live="polite">Enviando imagen al servidor...</span>
+            <span id="infer-progress-elapsed" class="time" aria-hidden="true">0.0 s</span>
+          </div>
+          <div id="infer-progress-track" class="progress-track indeterminate" role="progressbar" aria-label="Progreso de la inferencia" aria-valuemin="0" aria-valuemax="100">
+            <div id="infer-progress-fill" class="progress-fill"></div>
+          </div>
+          <p id="infer-progress-detail" class="field-hint"></p>
+          <p id="infer-progress-preview" class="infer-preview" aria-hidden="true" hidden></p>
+        </div>
         <div id="error-box" class="alert" role="alert" hidden></div>
       </section>
     </main>
@@ -874,6 +989,13 @@ Content-Type: image/jpeg
       var cfgTorch = $("cfg-torch");
       var cfgGpu = $("cfg-gpu");
       var cfgCudaNote = $("cfg-cuda-note");
+      var progressBox = $("infer-progress");
+      var progressTitle = $("infer-progress-title");
+      var progressElapsed = $("infer-progress-elapsed");
+      var progressTrack = $("infer-progress-track");
+      var progressFill = $("infer-progress-fill");
+      var progressDetail = $("infer-progress-detail");
+      var progressPreview = $("infer-progress-preview");
 
       var selectedFile = null;
       var previewUrl = null;
@@ -888,6 +1010,9 @@ Content-Type: image/jpeg
       var healthInFlight = false;
       var healthQueued = false;
       var healthTimer = null;
+      var inferTimer = null;
+      var inferStartedAt = 0;
+      var inferSawServerActive = false;
 
       function setStatus(kind, text) {
         statusPill.className = "pill" + (kind ? " " + kind : "");
@@ -1025,11 +1150,138 @@ Content-Type: image/jpeg
         updateConfigControls();
       }
 
+      function stopInferTimer() {
+        if (inferTimer !== null) {
+          clearInterval(inferTimer);
+          inferTimer = null;
+        }
+      }
+
+      function startInferTimer() {
+        stopInferTimer();
+        inferStartedAt = performance.now();
+        progressElapsed.textContent = "0.0 s";
+        inferTimer = setInterval(function () {
+          progressElapsed.textContent = ((performance.now() - inferStartedAt) / 1000).toFixed(1) + " s";
+        }, 100);
+      }
+
+      function setProgressIndeterminate() {
+        progressTrack.classList.add("indeterminate");
+        progressFill.style.width = "";
+        progressTrack.removeAttribute("aria-valuenow");
+        progressTrack.setAttribute("aria-valuetext", "En curso");
+      }
+
+      function setProgressPercent(percent) {
+        var value = Math.max(0, Math.min(100, Number(percent) || 0));
+        progressTrack.classList.remove("indeterminate");
+        progressFill.style.width = value.toFixed(1) + "%";
+        progressTrack.setAttribute("aria-valuenow", String(Math.round(value)));
+        progressTrack.setAttribute("aria-valuetext", Math.round(value) + " %");
+      }
+
+      function setProgressPreview(text) {
+        if (!text) {
+          if (progressPreview.textContent) progressPreview.textContent = "";
+          progressPreview.hidden = true;
+          return;
+        }
+        if (progressPreview.textContent !== text) progressPreview.textContent = text;
+        progressPreview.hidden = false;
+      }
+
+      function showProgressStage(title, detail, percent) {
+        if (progressTitle.textContent !== title) progressTitle.textContent = title;
+        var nextDetail = detail || "";
+        if (progressDetail.textContent !== nextDetail) progressDetail.textContent = nextDetail;
+        if (percent == null) setProgressIndeterminate();
+        else setProgressPercent(percent);
+      }
+
+      function inferenceDeviceLabel(inference, health) {
+        if (inference && inference.device === "cpu") return "CPU";
+        if (inference && inference.device === "cuda") {
+          var gpu = health && health.gpu && health.gpu.name;
+          if (!gpu && currentConfig && currentConfig.cuda && currentConfig.cuda.gpu) {
+            gpu = currentConfig.cuda.gpu.name;
+          }
+          return gpu ? "GPU " + gpu : "GPU (CUDA)";
+        }
+        return "el servidor";
+      }
+
+      function updateInferProgressFromHealth(health) {
+        if (!busy || !health) return;
+        var inf = health.inference || null;
+        if (!inf) return;
+
+        if (inf.active) {
+          inferSawServerActive = true;
+          var deviceLabel = inferenceDeviceLabel(inf, health);
+          var detail = "Confirmado por el servidor: inferencia activa";
+          if (inf.elapsed_seconds != null) {
+            detail += " (" + Number(inf.elapsed_seconds).toFixed(1) + " s)";
+          }
+          detail += " en " + deviceLabel;
+          if (inf.total_passes > 1) {
+            var passName = inf.pass === "base" ? "modelo base" : "adaptador LoRA";
+            detail += " · pasada " + inf.pass_index + "/" + inf.total_passes + " (" + passName + ")";
+          }
+          if (inf.generated_chars > 0) {
+            detail += " · " + inf.generated_chars + " caracteres generados";
+          }
+          detail += ".";
+
+          var preview = inf.preview ? String(inf.preview).replace(/^\s+/, "") : "";
+          if (preview) {
+            var prefix = inf.generated_chars > preview.length ? "..." : "";
+            setProgressPreview(prefix + preview);
+          } else {
+            setProgressPreview("");
+          }
+          showProgressStage("Inferencia en curso en el servidor", detail, null);
+        } else if (inferSawServerActive) {
+          setProgressPreview("");
+          showProgressStage(
+            "Inferencia terminada. Recibiendo resultado...",
+            "El servidor ya genero la respuesta; esperando que llegue por HTTP.",
+            null
+          );
+        } else if (inf.pending > 0) {
+          setProgressPreview("");
+          showProgressStage(
+            "En cola para inferencia...",
+            "El servidor esta ocupado con otra inferencia; tu solicitud espera turno.",
+            null
+          );
+        }
+      }
+
       function setBusy(value) {
         busy = value;
         runBtn.classList.toggle("loading", value);
         runBtn.textContent = value ? "Procesando..." : "Ejecutar inferencia";
         runBtn.setAttribute("aria-busy", value ? "true" : "false");
+        if (value) {
+          inferSawServerActive = false;
+          progressBox.hidden = false;
+          setProgressPreview("");
+          showProgressStage(
+            "Enviando imagen al servidor...",
+            "Preparando la peticion HTTP con la imagen y el prompt.",
+            null
+          );
+          startInferTimer();
+        } else {
+          stopInferTimer();
+          progressBox.hidden = true;
+          inferSawServerActive = false;
+          setProgressPreview("");
+          progressTrack.classList.add("indeterminate");
+          progressTrack.removeAttribute("aria-valuenow");
+          progressTrack.removeAttribute("aria-valuetext");
+        }
         updateRunButton();
       }
 
@@ -1159,8 +1411,20 @@ Content-Type: image/jpeg
           reloadingModel = !!(h.reloading || (cfg && cfg.reloading));
           serverReady = !!(h.loaded && !reloadingModel);
           defaultAdapterLabel = h.adapter_loaded ? "Adaptador LoRA" : "Modelo base";
+          if (busy) updateInferProgressFromHealth(h);
           if (reloadingModel) {
             setStatus("warn", "Recargando modelo...");
+          } else if (busy) {
+            var infNow = h.inference || null;
+            if (infNow && infNow.active) {
+              var devBusy = infNow.device === "cuda" ? "GPU" : "CPU";
+              var secs = infNow.elapsed_seconds != null
+                ? " · " + Number(infNow.elapsed_seconds).toFixed(1) + " s"
+                : "";
+              setStatus("warn", "Infiriendo en " + devBusy + secs);
+            } else {
+              setStatus("warn", "Procesando inferencia...");
+            }
           } else if (h.loaded) {
             var dev = h.device === "cuda" ? "GPU " + ((h.gpu && h.gpu.name) || "CUDA") : "CPU";
             var suffix = h.adapter_loaded ? " · LoRA" : " · solo base";
@@ -1170,11 +1434,11 @@ Content-Type: image/jpeg
           } else {
             setStatus("warn", "Cargando modelo...");
           }
-          nextDelay = reloadingModel ? 1500 : (h.loaded ? 10000 : 2500);
+          nextDelay = reloadingModel ? 1500 : (busy ? 600 : (h.loaded ? 10000 : 2500));
         } catch (err) {
           serverReady = false;
           setStatus("err", "Servidor no disponible");
-          nextDelay = 3000;
+          nextDelay = busy ? 1000 : 3000;
         } finally {
           healthInFlight = false;
           updateRunButton();
@@ -1222,6 +1486,45 @@ Content-Type: image/jpeg
           updateConfigControls();
           refreshHealth();
         }
+      }
+
+      function postInference(form, onUploadProgress, onUploaded) {
+        return new Promise(function (resolve, reject) {
+          var xhr = new XMLHttpRequest();
+          xhr.open("POST", "/api/infer", true);
+          if (xhr.upload) {
+            xhr.upload.onprogress = function (evt) {
+              if (onUploadProgress) onUploadProgress(evt);
+            };
+            xhr.upload.onload = function () {
+              if (onUploaded) onUploaded();
+            };
+          }
+          xhr.onerror = function () {
+            reject(new Error("No se pudo conectar con el servidor (revisa que siga encendido y en la misma red)."));
+          };
+          xhr.onabort = function () {
+            reject(new Error("La inferencia fue cancelada antes de terminar."));
+          };
+          xhr.onload = function () {
+            var data = null;
+            try {
+              data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+            } catch (parseErr) {
+              data = null;
+            }
+            if (xhr.status < 200 || xhr.status >= 300) {
+              reject(new Error(formatDetail(data && data.detail, xhr.status)));
+              return;
+            }
+            if (!data) {
+              reject(new Error("El servidor devolvio una respuesta vacia o invalida (HTTP " + xhr.status + ")."));
+              return;
+            }
+            resolve(data);
+          };
+          xhr.send(form);
+        });
       }
 
       async function runInference() {
@@ -1280,19 +1583,46 @@ Content-Type: image/jpeg
         form.append("compare_base", $("compare-base").checked ? "true" : "false");
 
         setBusy(true);
+        refreshHealth();
         var started = performance.now();
         try {
-          var res = await fetch("/api/infer", { method: "POST", body: form });
-          var data = null;
-          try { data = await res.json(); } catch (parseErr) { data = null; }
-          if (!res.ok) {
-            throw new Error(formatDetail(data && data.detail, res.status));
-          }
+          var data = await postInference(
+            form,
+            function (evt) {
+              if (!busy) return;
+              var loadedMb = (evt.loaded / 1048576).toFixed(2);
+              if (evt.lengthComputable && evt.total > 0) {
+                var pct = (evt.loaded / evt.total) * 100;
+                var totalMb = (evt.total / 1048576).toFixed(2);
+                showProgressStage(
+                  "Subiendo imagen... " + Math.round(pct) + " %",
+                  loadedMb + " MB de " + totalMb + " MB enviados al servidor.",
+                  pct
+                );
+              } else {
+                showProgressStage(
+                  "Subiendo imagen...",
+                  loadedMb + " MB enviados al servidor.",
+                  null
+                );
+              }
+            },
+            function () {
+              if (!busy) return;
+              showProgressStage(
+                "Imagen enviada. Esperando confirmacion del servidor...",
+                "El servidor recibio la imagen; en cuanto empiece a generar la respuesta lo veras aqui.",
+                null
+              );
+              refreshHealth();
+            }
+          );
           renderResult(data, (performance.now() - started) / 1000);
         } catch (err) {
           showError(err && err.message ? err.message : String(err));
         } finally {
           setBusy(false);
+          refreshHealth();
         }
       }
 

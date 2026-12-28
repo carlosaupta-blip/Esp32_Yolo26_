@@ -10,7 +10,8 @@ Interfaz web local (FastAPI) para Moondream2 + adaptador LoRA.
 - POST /api/infer        : multipart/form-data con la imagen y parametros.
 - POST /api/infer/raw    : bytes crudos de la imagen en el body (ideal para ESP32)
                            + parametros por query string.
-- GET /api/health        : estado del modelo/servidor (incluye `cuda` y `config`).
+- GET /api/health        : estado del modelo/servidor (incluye `cuda`, `config` e `inference`,
+                           con el avance confirmado por el servidor de la inferencia en curso).
 - GET /api/config        : configuracion actual (dispositivo, carpeta del modelo, CUDA).
 - POST /api/config       : cambia dispositivo (`auto`/`cpu`/`cuda`) y/o carpeta del
                            modelo; recarga el modelo de forma segura y guarda la
@@ -33,6 +34,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 import traceback
 from contextlib import asynccontextmanager
@@ -52,6 +54,7 @@ DEFAULT_MAX_UPLOAD_MB = 20
 DEFAULT_MAX_TOKENS_LIMIT = 512
 MAX_PROMPT_CHARS = 2000
 VALID_DEVICES = ("auto", "cpu", "cuda")
+INFER_PREVIEW_CHARS = 280
 
 try:
     import uvicorn
@@ -273,6 +276,25 @@ def create_app(
     app.state.config_path = resolved_config_path
     app.state.engine_gate = asyncio.Lock()
     app.state.config_lock = asyncio.Lock()
+    # Estado de la inferencia en curso, compartido entre el hilo que ejecuta el
+    # motor (callbacks de streaming) y el event loop (/api/health).
+    app.state.inference_lock = threading.Lock()
+    app.state.inference = {
+        "pending": 0,
+        "active": False,
+        "started_at": None,
+        "device": None,
+        "pass": None,
+        "pass_index": 0,
+        "total_passes": 1,
+        "generated_chars": 0,
+        "preview": "",
+        "completed": 0,
+        "failed": 0,
+        "last_duration_seconds": None,
+        "last_finished_at": None,
+        "last_ok": None,
+    }
 
     # ------------------------------------------------------------------
     # Utilidades internas
@@ -322,6 +344,54 @@ def create_app(
             chunks.append(chunk)
         return b"".join(chunks)
 
+    def _progress_callbacks() -> tuple[Any, Any]:
+        """Callbacks que el motor invoca desde su hilo para reportar avance real."""
+
+        def on_step(event: dict[str, Any]) -> None:
+            kind = str(event.get("event") or "")
+            with app.state.inference_lock:
+                state = app.state.inference
+                state["pass"] = event.get("pass")
+                state["pass_index"] = int(event.get("index") or 0)
+                state["total_passes"] = max(1, int(event.get("total_passes") or 1))
+                if kind.endswith("_start"):
+                    state["generated_chars"] = 0
+                    state["preview"] = ""
+
+        def on_chunk(pass_name: str, text: str) -> None:
+            if not text:
+                return
+            with app.state.inference_lock:
+                state = app.state.inference
+                state["generated_chars"] = int(state["generated_chars"]) + len(text)
+                state["preview"] = (str(state["preview"]) + text)[-INFER_PREVIEW_CHARS:]
+
+        return on_step, on_chunk
+
+    def _inference_payload() -> dict[str, Any]:
+        with app.state.inference_lock:
+            state = dict(app.state.inference)
+        now = time.time()
+        active = bool(state["active"])
+        elapsed = None
+        if active and state["started_at"] is not None:
+            elapsed = round(max(0.0, now - float(state["started_at"])), 2)
+        return {
+            "active": active,
+            "pending": int(state["pending"]),
+            "elapsed_seconds": elapsed,
+            "device": state["device"] if active else None,
+            "pass": state["pass"] if active else None,
+            "pass_index": int(state["pass_index"]) if active else 0,
+            "total_passes": int(state["total_passes"]) if active else 0,
+            "generated_chars": int(state["generated_chars"]) if active else 0,
+            "preview": state["preview"] if active else "",
+            "completed": int(state["completed"]),
+            "failed": int(state["failed"]),
+            "last_duration_seconds": state["last_duration_seconds"],
+            "last_ok": state["last_ok"],
+        }
+
     async def _run_inference(
         pil_image: Any,
         prompt: str,
@@ -330,6 +400,8 @@ def create_app(
         top_p: float,
         seed: int,
         compare_base: bool,
+        *,
+        stream: bool = False,
     ) -> tuple[dict[str, Any], str, float]:
         if app.state.reloading:
             raise HTTPException(
@@ -341,38 +413,82 @@ def create_app(
         except _RequestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        # El gate impide cerrar el motor mientras una inferencia esta en curso.
-        async with app.state.engine_gate:
-            eng: Optional[md.MoondreamEngine] = app.state.engine
-            if app.state.reloading:
-                raise HTTPException(
-                    status_code=503,
-                    detail="El servidor esta recargando el modelo. Intenta de nuevo en unos segundos.",
-                )
-            if eng is None or not eng.loaded:
-                raise HTTPException(
-                    status_code=503,
-                    detail="El modelo aun se esta cargando. Intenta de nuevo en unos segundos.",
-                )
-            started = time.perf_counter()
-            try:
-                result = await asyncio.to_thread(
-                    eng.infer,
-                    pil_image,
-                    prompt_clean,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    top_p=top_p,
-                    seed=seed,
-                    compare_base=compare_base,
-                    stream=False,
-                )
-            except Exception as exc:
-                http_exc = _http_error_from_exception(exc, eng)
-                if http_exc.status_code >= 500:
-                    traceback.print_exc()
-                raise http_exc from exc
-        wall_seconds = time.perf_counter() - started
+        with app.state.inference_lock:
+            app.state.inference["pending"] = int(app.state.inference["pending"]) + 1
+        entered_gate = False
+        wall_seconds = 0.0
+        try:
+            # El gate impide cerrar el motor mientras una inferencia esta en curso.
+            async with app.state.engine_gate:
+                entered_gate = True
+                with app.state.inference_lock:
+                    app.state.inference["pending"] = max(0, int(app.state.inference["pending"]) - 1)
+                eng: Optional[md.MoondreamEngine] = app.state.engine
+                if app.state.reloading:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="El servidor esta recargando el modelo. Intenta de nuevo en unos segundos.",
+                    )
+                if eng is None or not eng.loaded:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="El modelo aun se esta cargando. Intenta de nuevo en unos segundos.",
+                    )
+                device_info = getattr(eng, "device_info", None)
+                has_adapter = getattr(eng, "peft_model", None) is not None
+                with app.state.inference_lock:
+                    app.state.inference.update(
+                        {
+                            "active": True,
+                            "started_at": time.time(),
+                            "device": getattr(device_info, "device", None),
+                            "pass": None,
+                            "pass_index": 0,
+                            "total_passes": 2 if (compare_base and has_adapter) else 1,
+                            "generated_chars": 0,
+                            "preview": "",
+                        }
+                    )
+                started = time.perf_counter()
+                ok = False
+                on_step, on_chunk = _progress_callbacks() if stream else (None, None)
+                try:
+                    result = await asyncio.to_thread(
+                        eng.infer,
+                        pil_image,
+                        prompt_clean,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        top_p=top_p,
+                        seed=seed,
+                        compare_base=compare_base,
+                        stream=stream,
+                        on_chunk=on_chunk,
+                        on_step=on_step,
+                    )
+                    ok = True
+                except Exception as exc:
+                    http_exc = _http_error_from_exception(exc, eng)
+                    if http_exc.status_code >= 500:
+                        traceback.print_exc()
+                    raise http_exc from exc
+                finally:
+                    wall_seconds = time.perf_counter() - started
+                    with app.state.inference_lock:
+                        state = app.state.inference
+                        state["active"] = False
+                        state["started_at"] = None
+                        state["last_duration_seconds"] = round(wall_seconds, 3)
+                        state["last_finished_at"] = time.time()
+                        state["last_ok"] = ok
+                        if ok:
+                            state["completed"] = int(state["completed"]) + 1
+                        else:
+                            state["failed"] = int(state["failed"]) + 1
+        finally:
+            if not entered_gate:
+                with app.state.inference_lock:
+                    app.state.inference["pending"] = max(0, int(app.state.inference["pending"]) - 1)
         return result, prompt_clean, wall_seconds
 
     def _config_payload() -> dict[str, Any]:
@@ -433,6 +549,7 @@ def create_app(
             payload["status"] = "loading"
         payload["reloading"] = bool(app.state.reloading)
         payload["reload_error"] = app.state.last_reload_error
+        payload["inference"] = _inference_payload()
         started_at = app.state.started_at
         payload["uptime_seconds"] = round(time.time() - started_at, 1) if started_at else payload.get("uptime_seconds")
         payload["server"] = {
@@ -661,8 +778,9 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        # La UI web usa streaming para mostrar el avance real (texto parcial) en /api/health.
         result, prompt_clean, wall_seconds = await _run_inference(
-            pil_image, prompt, max_tokens, temperature, top_p, seed, compare_base
+            pil_image, prompt, max_tokens, temperature, top_p, seed, compare_base, stream=True
         )
         image_meta = {
             "filename": filename,

@@ -143,12 +143,12 @@ El modelo se carga una vez antes de aceptar peticiones; las inferencias se seria
 
 Precedencia de configuracion al arrancar: argumento explicito de CLI (`--device` / `--model-dir`) > `web_config.json` (guardado desde la web) > valores por defecto (`auto` y la cache del usuario). El archivo `web_config.json` es local de cada equipo y no se versiona en git.
 
-La interfaz en `GET /` permite arrastrar/soltar o pegar (Ctrl+V) una imagen, escribir el prompt, ajustar parametros y marcar **Comparar tambien con el modelo base** (desactivado por defecto). Muestra el estado del modelo en `/api/health`, una seccion con el ejemplo de API para el ESP32 y la tarjeta **Servidor: dispositivo y modelo** con:
+La interfaz en `GET /` permite arrastrar/soltar o pegar (Ctrl+V) una imagen, escribir el prompt, ajustar parametros y marcar **Comparar tambien con el modelo base** (desactivado por defecto). Al pulsar **Ejecutar inferencia** se muestra el avance real: primero la subida de la imagen (porcentaje enviado) y despues el estado confirmado por el servidor a traves de `GET /api/health` (inferencia activa, dispositivo, tiempo, pasada, caracteres generados y vista previa del texto parcial), con barra de progreso, cronometro y la pildora superior en `Infiriendo en GPU/CPU`; si hay otra inferencia en curso aparece `En cola para inferencia...`. La interfaz tambien muestra el estado del modelo, una seccion con el ejemplo de API para el ESP32 y la tarjeta **Servidor: dispositivo y modelo** con:
 
 - **Dispositivo activo**, estado de **CUDA** (`Disponible`, `GPU detectada, CUDA no utilizable` o `No detectada`), version de PyTorch/build CUDA y GPU/driver NVIDIA detectados (con diagnostico y sugerencia si CUDA no esta disponible).
 - Selector **Dispositivo** (`auto` por defecto, `cpu`, `cuda`).
 - Campo **Carpeta del modelo** para indicar la ruta local (p. ej. `C:\...` en un equipo o `D:\...` en otro), con boton **Usar carpeta por defecto**.
-- Boton **Aplicar y recargar modelo**: valida la ruta y el dispositivo, precarga/descarga el modelo si hace falta, cierra el motor anterior, carga el nuevo y guarda la eleccion en `web_config.json`. Si falla, intenta restaurar la configuracion anterior y muestra el error; no guarda la configuracion fallida. Durante la recarga la interfaz consulta el estado cada 1,5 s (cada 2,5 s mientras el modelo carga y cada 10 s en operacion normal) y deshabilita la inferencia.
+- Boton **Aplicar y recargar modelo**: valida la ruta y el dispositivo, precarga/descarga el modelo si hace falta, cierra el motor anterior, carga el nuevo y guarda la eleccion en `web_config.json`. Si falla, intenta restaurar la configuracion anterior y muestra el error; no guarda la configuracion fallida. Durante la recarga la interfaz consulta el estado cada 1,5 s (cada 2,5 s mientras el modelo carga, cada 0,6 s durante una inferencia web en curso y cada 10 s en operacion normal) y deshabilita la inferencia.
 
 Mientras el servidor recarga el modelo, `GET /api/health` devuelve `loaded: false` y `status: "loading"`, por lo que el ESP32 pasa a **Desconectado** y vuelve a conectar cuando termina (contrato existente del firmware).
 
@@ -157,11 +157,11 @@ Mientras el servidor recarga el modelo, `GET /api/health` devuelve `loaded: fals
 | Metodo | Ruta | Descripcion |
 | --- | --- | --- |
 | GET | `/` | Interfaz web. |
-| GET | `/api/health` | Estado del modelo, dispositivo, adaptador, versiones, limites y bloque `cuda` (disponibilidad, build CUDA de torch, GPU, driver, `reason`/`hint`) y `config` (dispositivo, carpeta, recarga). |
+| GET | `/api/health` | Estado del modelo, dispositivo, adaptador, versiones, limites, bloque `cuda` (disponibilidad, build CUDA de torch, GPU, driver, `reason`/`hint`), `config` (dispositivo, carpeta, recarga) e `inference` (avance de la inferencia en curso: `active`, `pending`, `elapsed_seconds`, `device`, `pass`, `pass_index`, `total_passes`, `generated_chars`, `preview`, `completed`, `failed`, `last_duration_seconds`, `last_ok`). |
 | GET | `/api/config` | Configuracion actual: `device`, `model_dir`, `default_model_dir`, `applied_device`, `reloading`, `reload_error`, `cuda`, `loaded` y `health`. |
 | POST | `/api/config` | JSON `{"device": "auto|cpu|cuda", "model_dir": "RUTA"}` (ambos opcionales). Valida, recarga el modelo y persiste en `web_config.json`. Responde la configuracion actualizada con `message` o `{"ok": false, "detail": "...", "config": {...}}` y codigo `400` (dato invalido), `409` (`cuda` pedido sin CUDA utilizable o recarga ya en curso) o `500` (fallo al cargar/descargar; se intenta restaurar la configuracion anterior). |
-| POST | `/api/infer` | `multipart/form-data`: `image` (archivo, obligatorio), `prompt`, `max_tokens`, `temperature`, `top_p`, `seed`, `compare_base`. |
-| POST | `/api/infer/raw` | Bytes crudos de la imagen (JPEG/PNG/WEBP/BMP/GIF) en el cuerpo; mismos parametros por query string (sin `image`). Ideal para ESP32/curl. |
+| POST | `/api/infer` | `multipart/form-data`: `image` (archivo, obligatorio), `prompt`, `max_tokens`, `temperature`, `top_p`, `seed`, `compare_base`. Internamente usa streaming del modelo para publicar el avance en `/api/health`; la respuesta JSON no cambia. |
+| POST | `/api/infer/raw` | Bytes crudos de la imagen (JPEG/PNG/WEBP/BMP/GIF) en el cuerpo; mismos parametros por query string (sin `image`). Ideal para ESP32/curl; mantiene la inferencia sin streaming y el mismo contrato JSON. |
 
 Valores por defecto: `prompt="Describe la imagen."`, `max_tokens=64`, `temperature=0.0`, `top_p=0.3`, `seed=42`, `compare_base=false`.
 

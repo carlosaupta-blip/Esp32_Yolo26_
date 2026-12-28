@@ -525,6 +525,10 @@ El firmware guarda la configuración y comprueba la disponibilidad del servidor 
   (no versionado). Al aplicar, el servidor recarga el modelo y responde `/api/health` con
   `loaded: false`/`status: "loading"` durante la recarga, así que el firmware lo ve como
   **Desconectado** y vuelve a conectar al terminar; el contrato HTTP no cambió.
+  Al ejecutar una inferencia desde la web se muestra una barra de progreso con el avance
+  real confirmado por el servidor (`/api/health` → bloque `inference`: activo, dispositivo,
+  tiempo, pasada, caracteres y texto parcial), además de la subida de la imagen y el
+  cronómetro; el contrato de `/api/health` solo se amplió con ese bloque opcional.
 
 Endpoints del panel:
 

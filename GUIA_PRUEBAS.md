@@ -183,6 +183,12 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
       el servidor se respeta esa ruta/dispositivo.
 - [ ] Mientras recarga, `/api/health` devuelve `loaded:false`/`status:"loading"` y el
       HUD pasa a `Desconectado`; al terminar vuelve a `Conectado` en ≤ 60 s.
+- [ ] En la web de Moondream2, al pulsar **Ejecutar inferencia** aparece la barra de
+      progreso con el porcentaje de subida y luego `Confirmado por el servidor: inferencia
+      activa` con tiempo, dispositivo (`GPU ...` o `CPU`), pasada y texto parcial; la
+      píldora superior muestra `Infiriendo en GPU/CPU`. En ese momento
+      `curl http://IP_PC:8000/api/health` incluye `inference.active: true`; al terminar
+      pasa a `active: false` con `completed` incrementado y la respuesta normal.
 - [ ] Opcional HTTPS: marcar TLS con un servidor con certificado válido; debe
       conectar usando el CA bundle compilado.
 
