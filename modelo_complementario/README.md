@@ -253,7 +253,7 @@ Abre el puerto `8000` en el firewall de Windows si el ESP32 no conecta. El servi
 
 ## Que se versiona en git
 
-`.gitignore` dentro de esta carpeta excluye `__pycache__/`, `.ipynb_checkpoints/`, `web_config.json` (config local de la web por equipo), `moondream2_qlora/`, `moondream2_qlora.zip` y `Modelos/`. El modelo base (~3.85 GB) tampoco se versiona: se descarga en la cache del usuario o en la carpeta indicada con `--model-dir` / la web.
+`.gitignore` dentro de esta carpeta excluye `__pycache__/`, `.ipynb_checkpoints/`, `web_config.json` (config local de la web por equipo), `server_web.log`, `server_crash.log` (diagnostico local), `moondream2_qlora/`, `moondream2_qlora.zip` y `Modelos/`. El modelo base (~3.85 GB) tampoco se versiona: se descarga en la cache del usuario o en la carpeta indicada con `--model-dir` / la web.
 
 Si quieres versionar el adaptador entrenado (ZIP o carpeta) junto al codigo, comenta o borra las lineas correspondientes de `modelo_complementario/.gitignore` (ten en cuenta que el ZIP pesa decenas de MB y que conviene no subir artefactos grandes si el repositorio ya es grande). El notebook y el dataset si se versionan.
 
@@ -267,6 +267,7 @@ Si quieres versionar el adaptador entrenado (ZIP o carpeta) junto al codigo, com
 - **Cambiar de equipo (ruta `C:` vs `D:`)**: en el otro equipo abre la web, escribe la carpeta del modelo en **Carpeta del modelo** (p. ej. `D:\modelos\moondream2_2025_06_21`) y pulsa **Aplicar y recargar modelo**; o pasa `--model-dir "D:\..."`. La eleccion se guarda en `web_config.json` de ese equipo; si la carpeta no existe alli se descarga.
 - **El servidor no arranca por `web_config.json` con `cuda` en un equipo sin GPU**: borra `web_config.json` o inicia con `--device auto` o `--device cpu` (el argumento de CLI tiene prioridad sobre el archivo).
 - **OOM de GPU/RAM**: cierra programas pesados, reduce `--max-tokens`/`max_tokens`, ejecuta con `--device cpu` o usa una GPU con ~6-8 GiB de VRAM.
+- **El servidor se cierra solo al lanzar una inferencia**: ejecutalo desde una terminal (`python web_moondream2.py`) para ver el codigo de salida y revisa `server_web.log` (eventos: inicio/fin/error de cada inferencia con dispositivo y pasadas) y `server_crash.log` (volcado de `faulthandler` si hubo un crash nativo de CUDA/torch, con el hilo y la traza). Ambos archivos viven en `modelo_complementario/`, se ignoran en git y se vacian/rotan manualmente. Para aislar el problema: prueba la misma imagen y prompt con `python infer_moondream2.py --image ...` (usa el mismo motor sin el servidor web); si el CLI tambien falla en GPU, es del entorno CUDA/torch o de la VRAM; si solo falla la web, adjunta `server_web.log` y `server_crash.log`.
 - **La web no responde desde el ESP32**: inicia con `--host 0.0.0.0`, usa la IP local de la PC (no `127.0.0.1`), verifica que esten en la misma red y permite el puerto en el firewall.
 - **Puerto ocupado**: usa `--port 8001` (u otro).
 - **Imagen rechazada (400)**: debe ser JPEG/PNG/WEBP/BMP/GIF valida y no superar `--max-upload-mb`.

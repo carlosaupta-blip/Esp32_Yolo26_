@@ -30,7 +30,7 @@ SMI_CACHE_TTL_SECONDS = 60.0
 SMI_TIMEOUT_SECONDS = 15.0
 
 _DRIVER_RE = re.compile(r"Driver Version:\s*([0-9][0-9.]*)")
-_CUDA_RE = re.compile(r"CUDA Version:\s*([0-9]+)\.([0-9]+)")
+_CUDA_RE = re.compile(r"CUDA(?:\s+UMD)?\s+Version:\s*([0-9]+)\.([0-9]+)")
 _VERSION_RE = re.compile(r"([0-9]+)(?:\.([0-9]+))?")
 
 

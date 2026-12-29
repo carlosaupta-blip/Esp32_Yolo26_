@@ -51,7 +51,7 @@ import cuda_probe
 
 REQUIREMENTS_PATH = SCRIPT_DIR / "requirements.txt"
 
-TORCH_VERSION = "2.11.0"
+TORCH_VERSION = "2.14.0"
 PYTORCH_INDEX_URL = "https://download.pytorch.org/whl/{tag}"
 PYPI_SIMPLE_URL = "https://pypi.org/simple"
 

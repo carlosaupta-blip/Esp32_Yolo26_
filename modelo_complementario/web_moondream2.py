@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import faulthandler
 import json
 import math
 import os
@@ -50,11 +51,51 @@ import moondream_engine as md
 
 UI_PATH = _SCRIPT_DIR / "web_ui.html"
 DEFAULT_CONFIG_PATH = _SCRIPT_DIR / "web_config.json"
+# Diagnostico local (ignorados en git): eventos del servidor y volcado de crashes nativos.
+DEFAULT_EVENT_LOG_PATH = _SCRIPT_DIR / "server_web.log"
+DEFAULT_CRASH_LOG_PATH = _SCRIPT_DIR / "server_crash.log"
 DEFAULT_MAX_UPLOAD_MB = 20
 DEFAULT_MAX_TOKENS_LIMIT = 512
 MAX_PROMPT_CHARS = 2000
 VALID_DEVICES = ("auto", "cpu", "cuda")
 INFER_PREVIEW_CHARS = 280
+
+_LOG_LOCK = threading.Lock()
+_CRASH_LOG_HANDLE: Optional[Any] = None
+
+
+def _write_event_log(path: Optional[Path], message: str) -> None:
+    """Escribe una linea con fecha a `path` (si existe) sin fallar si el disco falla."""
+    if path is None:
+        return
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n"
+    try:
+        with _LOG_LOCK:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(line)
+    except OSError:
+        pass
+
+
+def _enable_crash_log(path: Path) -> Optional[Any]:
+    """Activa faulthandler para dejar rastro de crashes nativos (segfault, abort, etc.)."""
+    global _CRASH_LOG_HANDLE
+    try:
+        handle = open(path, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        return None
+    try:
+        handle.write(f"\n=== Inicio del servidor web {time.strftime('%Y-%m-%d %H:%M:%S')} (pid {os.getpid()}) ===\n")
+        handle.flush()
+        faulthandler.enable(file=handle, all_threads=True)
+    except Exception:
+        try:
+            handle.close()
+        except OSError:
+            pass
+        return None
+    _CRASH_LOG_HANDLE = handle
+    return handle
 
 try:
     import uvicorn
@@ -295,6 +336,15 @@ def create_app(
         "last_finished_at": None,
         "last_ok": None,
     }
+    # Ruta del log de eventos del servidor; main() la activa (None en pruebas).
+    app.state.event_log_path = None
+
+    def _log_event(message: str, *, error: bool = False) -> None:
+        if error:
+            print(message, file=sys.stderr, flush=True)
+        else:
+            print(message, flush=True)
+        _write_event_log(getattr(app.state, "event_log_path", None), message)
 
     # ------------------------------------------------------------------
     # Utilidades internas
@@ -357,6 +407,15 @@ def create_app(
                 if kind.endswith("_start"):
                     state["generated_chars"] = 0
                     state["preview"] = ""
+            if kind in ("base_start", "adapter_start", "base_result", "adapter_result"):
+                extra = ""
+                if kind.endswith("_result"):
+                    answer = str(event.get("answer") or "")
+                    extra = f" chars={len(answer)} seconds={event.get('seconds')}"
+                _log_event(
+                    f"[Inferencia] {kind} pass={event.get('pass')} "
+                    f"{event.get('index')}/{event.get('total_passes')}{extra}"
+                )
 
         def on_chunk(pass_name: str, text: str) -> None:
             if not text:
@@ -451,6 +510,13 @@ def create_app(
                     )
                 started = time.perf_counter()
                 ok = False
+                device_label = getattr(device_info, "device", None) or "?"
+                _log_event(
+                    f"[Inferencia] inicio device={device_label} stream={bool(stream)} "
+                    f"compare_base={bool(compare_base and has_adapter)} max_tokens={max_tokens} "
+                    f"imagen={getattr(pil_image, 'width', '?')}x{getattr(pil_image, 'height', '?')} "
+                    f"prompt_chars={len(prompt_clean)}"
+                )
                 on_step, on_chunk = _progress_callbacks() if stream else (None, None)
                 try:
                     result = await asyncio.to_thread(
@@ -469,9 +535,18 @@ def create_app(
                     ok = True
                 except Exception as exc:
                     http_exc = _http_error_from_exception(exc, eng)
+                    detail = f"{type(exc).__name__}: {exc}"
                     if http_exc.status_code >= 500:
-                        traceback.print_exc()
+                        detail += "\n" + traceback.format_exc().rstrip()
+                    _log_event(f"[Inferencia] ERROR ({http_exc.status_code}): {detail}", error=True)
                     raise http_exc from exc
+                except BaseException as exc:
+                    _log_event(
+                        f"[Inferencia] ERROR FATAL ({type(exc).__name__}): {exc}\n"
+                        + traceback.format_exc().rstrip(),
+                        error=True,
+                    )
+                    raise
                 finally:
                     wall_seconds = time.perf_counter() - started
                     with app.state.inference_lock:
@@ -485,6 +560,9 @@ def create_app(
                             state["completed"] = int(state["completed"]) + 1
                         else:
                             state["failed"] = int(state["failed"]) + 1
+                    _log_event(
+                        f"[Inferencia] fin ok={ok} duracion={wall_seconds:.2f}s device={device_label}"
+                    )
         finally:
             if not entered_gate:
                 with app.state.inference_lock:
@@ -947,9 +1025,22 @@ def main(argv: Optional[list[str]] = None) -> int:
         max_tokens_limit=args.max_tokens_limit,
     )
 
+    # Diagnostico: un crash nativo (segfault/abort de CUDA o torch) deja volcado aqui.
+    crash_log = _enable_crash_log(DEFAULT_CRASH_LOG_PATH)
+    _write_event_log(
+        DEFAULT_EVENT_LOG_PATH,
+        f"[Servidor] inicio pid={os.getpid()} python={sys.version.split()[0]} host={args.host} "
+        f"port={args.port} device_solicitado={device} model_dir={model_dir}",
+    )
     print("Iniciando servidor web de Moondream2 (modelo complementario)...", flush=True)
     print(f"Dispositivo solicitado : {device} ({device_source})", flush=True)
     print(f"Carpeta del modelo     : {model_dir} ({model_dir_source})", flush=True)
+    print(f"Log de eventos         : {DEFAULT_EVENT_LOG_PATH}", flush=True)
+    print(
+        f"Log de crashes         : {DEFAULT_CRASH_LOG_PATH}"
+        + ("" if crash_log is not None else " (no se pudo abrir)"),
+        flush=True,
+    )
     print("Cargando el modelo una sola vez antes de aceptar peticiones (puede tardar unos minutos)...", flush=True)
     engine = md.MoondreamEngine(
         model_dir=settings.model_dir,
@@ -971,6 +1062,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     app = create_app(settings, engine=engine)
+    app.state.event_log_path = DEFAULT_EVENT_LOG_PATH
+    _write_event_log(
+        DEFAULT_EVENT_LOG_PATH,
+        f"[Servidor] modelo cargado: device={getattr(engine.device_info, 'device', None)} "
+        f"dtype={getattr(engine.device_info, 'dtype_name', None)} "
+        f"gpu={getattr(engine.device_info, 'gpu_name', None)} "
+        f"torch={md.pkg_version('torch')} torch_cuda={md.torch_cuda_build_version()}",
+    )
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     print("=" * 78)
     print(f"Interfaz web : http://{display_host}:{args.port}/")
@@ -989,8 +1088,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     except KeyboardInterrupt:
         pass
+    except Exception:
+        _write_event_log(DEFAULT_EVENT_LOG_PATH, "[Servidor] error no controlado en uvicorn:\n" + traceback.format_exc())
+        raise
     finally:
         engine.close()
+        _write_event_log(DEFAULT_EVENT_LOG_PATH, "[Servidor] detenido")
     return 0
 
 
