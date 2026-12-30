@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import faulthandler
-import functools
 import json
 import math
 import os
@@ -39,7 +38,6 @@ import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -264,7 +262,6 @@ def create_app(
     settings: Optional[WebSettings] = None,
     engine: Optional[md.MoondreamEngine] = None,
     config_path: Optional[Path] = None,
-    engine_executor: Optional[ThreadPoolExecutor] = None,
 ) -> "FastAPI":
     """Crea la aplicacion FastAPI.
 
@@ -272,9 +269,10 @@ def create_app(
     reemplace; el lifespan cierra el motor activo al apagar en cualquier caso.
     Si es None, el lifespan crea y carga un motor al iniciar.
 
-    Todo el ciclo del motor (cargar, inferir, recargar, cerrar) se ejecuta en un
-    unico hilo dedicado (`engine_executor` con max_workers=1) para evitar cambios
-    de hilo entre la carga CUDA y la inferencia.
+    El motor se carga y se cierra en el mismo hilo principal del proceso: en
+    Windows, inicializar CUDA en un hilo secundario puede provocar un
+    `access violation` en `torch.cuda.current_device()`, por lo que se evita mover
+    el ciclo del motor a un hilo dedicado.
     """
     check_web_dependencies()
     settings = settings or WebSettings()
@@ -287,14 +285,6 @@ def create_app(
         "<h1>Moondream2</h1><p>Falta el archivo web_ui.html junto a web_moondream2.py.</p>"
     )
     resolved_config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
-    owns_executor = engine_executor is None
-    if engine_executor is None:
-        engine_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="moondream-engine")
-
-    async def _run_engine(func: Any, *args: Any, **kwargs: Any) -> Any:
-        """Ejecuta una operacion del motor siempre en el mismo hilo dedicado."""
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(engine_executor, functools.partial(func, *args, **kwargs))
 
     @asynccontextmanager
     async def lifespan(app_instance: "FastAPI"):
@@ -310,7 +300,9 @@ def create_app(
                 dtype=settings.dtype,
                 debug_cuda=settings.debug_cuda,
             )
-            await _run_engine(eng.load)
+            # Carga en el hilo principal (como el CLI): inicializar CUDA en un
+            # hilo secundario lanza access violation en torch.cuda.current_device().
+            eng.load()
             app_instance.state.engine = eng
         try:
             yield
@@ -318,12 +310,10 @@ def create_app(
             current_engine = app_instance.state.engine
             if current_engine is not None:
                 try:
-                    await _run_engine(current_engine.close)
+                    current_engine.close()
                 except Exception:
                     traceback.print_exc()
                 app_instance.state.engine = None
-            if owns_executor:
-                engine_executor.shutdown(wait=True)
 
     app = FastAPI(
         title="Moondream2 local",
@@ -333,8 +323,6 @@ def create_app(
     )
     app.state.settings = settings
     app.state.engine = engine
-    app.state.engine_executor = engine_executor
-    app.state.owns_engine_executor = owns_executor
     app.state.started_at = None
     app.state.reloading = False
     app.state.last_reload_error = None
@@ -1107,7 +1095,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(message, flush=True)
         _write_event_log(DEFAULT_EVENT_LOG_PATH, message)
 
-    engine_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="moondream-engine")
     engine = md.MoondreamEngine(
         model_dir=settings.model_dir,
         adapter=settings.adapter,
@@ -1119,8 +1106,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         debug_cuda=settings.debug_cuda,
     )
     try:
-        # Carga en el MISMO hilo dedicado que luego ejecutara las inferencias.
-        engine_executor.submit(engine.load).result()
+        # Carga en el hilo principal (mismo hilo que el CLI): en Windows, inicializar
+        # CUDA en un hilo secundario lanza access violation en torch.cuda.current_device().
+        engine.load()
     except Exception as exc:
         if md.is_oom_error(exc):
             print(f"ERROR: {md.oom_message(engine.device_info)}", file=sys.stderr)
@@ -1132,14 +1120,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             DEFAULT_EVENT_LOG_PATH,
             f"[Servidor] ERROR al cargar el modelo: {type(exc).__name__}: {exc}",
         )
-        try:
-            engine_executor.submit(engine.close).result()
-        except Exception:
-            pass
-        engine_executor.shutdown(wait=True)
+        engine.close()
         return 1
 
-    app = create_app(settings, engine=engine, engine_executor=engine_executor)
+    app = create_app(settings, engine=engine)
     app.state.event_log_path = DEFAULT_EVENT_LOG_PATH
     _write_event_log(
         DEFAULT_EVENT_LOG_PATH,
@@ -1171,10 +1155,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         raise
     finally:
         try:
-            engine_executor.submit(engine.close).result()
+            engine.close()
         except Exception:
             traceback.print_exc()
-        engine_executor.shutdown(wait=True)
         _write_event_log(DEFAULT_EVENT_LOG_PATH, "[Servidor] detenido")
     return 0
 
