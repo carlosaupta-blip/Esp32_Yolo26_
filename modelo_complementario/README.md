@@ -1,7 +1,9 @@
 # Moondream2 local - modelo complementario
 
-Inferencia local de **Moondream2 (`vikhyatk/moondream2` @ `2025-06-21`)** con el adaptador **LoRA PEFT** entrenado para el proyecto, en **CPU o GPU NVIDIA CUDA**, con:
+Inferencia local de **Moondream2 (`vikhyatk/moondream2` @ `2025-06-21`)** con el modelo base, el adaptador **LoRA PEFT** entrenado para el proyecto o el **modelo fusionado** (LoRA incorporado en pesos densos fp16, sin PEFT), en **CPU o GPU NVIDIA CUDA**, con:
 
+- entrenamiento QLoRA en español: las respuestas humanas se usan tal cual y las pseudo-etiquetas se traducen al español con `Helsinki-NLP/opus-mt-en-es`;
+- fusión del adaptador QLoRA en un modelo denso fp16 listo para inferencia directa (`moondream2_qlora_fusionado`);
 - instalador que detecta GPU/CUDA y elige automáticamente `torch` CPU o CUDA (si ya hay un `torch` CUDA funcionando, lo conserva);
 - detección CUDA agnóstica de versión: `auto` (por defecto) usa la GPU siempre que `torch.cuda.is_available()` sea `True` (drivers CUDA 13.x como 13.3 incluidos);
 - CLI con modo de una imagen y **modo interactivo** (el modelo se carga una sola vez y se reutiliza en varias inferencias);
@@ -37,12 +39,12 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
 | `instalar_dependencias.py` | Detecta `nvidia-smi`/CUDA (vía `cuda_probe.py`) e instala `torch` CPU o CUDA + `requirements.txt`. Conserva un `torch` CUDA operativo; tiene `--dry-run`, `--cpu` y `--cuda`. |
 | `cuda_probe.py` | Sondeo compartido de `nvidia-smi` (GPU, driver, versión CUDA) y elección del índice de PyTorch (`cu130`/`cu128`/`cu126`). No importa `torch`. |
 | `requirements.txt` | `transformers`, `peft`, `accelerate`, `tokenizers`, `safetensors`, `huggingface-hub`, `Pillow`, `numpy`, `fastapi`, `uvicorn`, `python-multipart`. **No incluye `torch`** (lo gestiona el instalador). |
-| `moondream_engine.py` | Motor compartido: descarga/carga del modelo base, adaptador PEFT, selección de dispositivo/dtype, diagnóstico `cuda_status()`, inferencia y liberación de cache KV. |
+| `moondream_engine.py` | Motor compartido: descarga/carga del modelo base, detección del modelo fusionado (`moondream2_merge_info.json`), adaptador PEFT, selección de dispositivo/dtype, diagnóstico `cuda_status()`, inferencia y liberación de cache KV. |
 | `infer_moondream2.py` | CLI de inferencia (una imagen o `--interactive`). |
 | `web_moondream2.py` | Servidor web local FastAPI y API HTTP (`/api/health`, `/api/infer`, `/api/infer/raw`, `/api/config`). |
 | `web_ui.html` | Interfaz web embebida que sirve `GET /` (sin recursos externos), con selector de dispositivo, ruta del modelo y estado CUDA. |
 | `web_config.json` | **Local, no versionado** (`.gitignore`): guarda el dispositivo y la carpeta del modelo elegidos desde la web en ese equipo. |
-| `colab_qlora_moondream2.ipynb` | Notebook de entrenamiento QLoRA validado en Google Colab; tambien funciona en local. |
+| `colab_qlora_moondream2.ipynb` | Notebook de entrenamiento QLoRA en español y fusión a modelo denso fp16; validado en Google Colab. |
 | `archivo_fine_tunning_model_complement/vlm_dataset.jsonl.txt` | Dataset de ejemplo usado por el notebook. |
 | `.gitignore` | Ignora caches de Python, `web_config.json` y los artefactos locales `moondream2_qlora/`, `moondream2_qlora.zip` y `Modelos/`. |
 
@@ -106,6 +108,17 @@ Tambien puedes pasar `--adapter RUTA` (ZIP o carpeta). Si el ZIP contiene una un
 
 El adaptador debe ser LoRA PEFT con `task_type=FEATURE_EXTRACTION` (el del proyecto: `r=8`, `alpha=16`, `lora_dropout=0.05`, 96 modulos LoRA, 6,291,456 parametros en el modelo real).
 
+### Modelo fusionado (sin PEFT)
+
+La celda de fusion del notebook genera `Modelos/moondream2_qlora_fusionado/` con un unico `model.safetensors` fp16 (pesos base + LoRA ya sumados), `config.json`, todo el codigo remoto `*.py`, tokenizer y la marca `moondream2_merge_info.json`. Ese directorio se usa directamente en inferencia:
+
+```powershell
+python infer_moondream2.py --model-dir "RUTA\moondream2_qlora_fusionado" --no-adapter --image "foto.jpg"
+python web_moondream2.py --model-dir "RUTA\moondream2_qlora_fusionado" --no-adapter
+```
+
+Al detectar la marca `moondream2_merge_info.json` (`merged: true`), `moondream_engine.py` omite automaticamente el adaptador PEFT aunque no se pase `--no-adapter` (si se pasa `--adapter` explicito junto a un modelo fusionado, falla con un mensaje claro para no aplicar dos veces el LoRA). `/api/health` expone `merged`/`merged_info` y la web etiqueta el resultado como **Modelo fusionado**. El adaptador PEFT pequeno se conserva para Colab o para cargarlo con `--adapter` sobre la base original.
+
 ## Uso por CLI
 
 Una imagen (compara modelo base vs adaptador por defecto):
@@ -157,7 +170,7 @@ Mientras el servidor recarga el modelo, `GET /api/health` devuelve `loaded: fals
 | Metodo | Ruta | Descripcion |
 | --- | --- | --- |
 | GET | `/` | Interfaz web. |
-| GET | `/api/health` | Estado del modelo, dispositivo, adaptador, versiones, limites, bloque `cuda` (disponibilidad, build CUDA de torch, GPU, driver, `reason`/`hint`), `config` (dispositivo, carpeta, recarga) e `inference` (avance de la inferencia en curso: `active`, `pending`, `elapsed_seconds`, `device`, `pass`, `pass_index`, `total_passes`, `generated_chars`, `preview`, `completed`, `failed`, `last_duration_seconds`, `last_ok`). |
+| GET | `/api/health` | Estado del modelo, dispositivo, adaptador, `merged`/`merged_info` (modelo fusionado), versiones, limites, bloque `cuda` (disponibilidad, build CUDA de torch, GPU, driver, `reason`/`hint`), `config` (dispositivo, carpeta, recarga) e `inference` (avance de la inferencia en curso: `active`, `pending`, `elapsed_seconds`, `device`, `pass`, `pass_index`, `total_passes`, `generated_chars`, `preview`, `completed`, `failed`, `last_duration_seconds`, `last_ok`). |
 | GET | `/api/config` | Configuracion actual: `device`, `model_dir`, `default_model_dir`, `applied_device`, `reloading`, `reload_error`, `cuda`, `loaded` y `health`. |
 | POST | `/api/config` | JSON `{"device": "auto|cpu|cuda", "model_dir": "RUTA"}` (ambos opcionales). Valida, recarga el modelo y persiste en `web_config.json`. Responde la configuracion actualizada con `message` o `{"ok": false, "detail": "...", "config": {...}}` y codigo `400` (dato invalido), `409` (`cuda` pedido sin CUDA utilizable o recarga ya en curso) o `500` (fallo al cargar/descargar; se intenta restaurar la configuracion anterior). |
 | POST | `/api/infer` | `multipart/form-data`: `image` (archivo, obligatorio), `prompt`, `max_tokens`, `temperature`, `top_p`, `seed`, `compare_base`. Internamente usa streaming del modelo para publicar el avance en `/api/health`; la respuesta JSON no cambia. |
@@ -197,6 +210,7 @@ Respuesta (resumida):
   "base_answer": null,
   "compare_base": false,
   "adapter_loaded": true,
+  "merged": false,
   "base": {"answer": null, "seconds": null, "skipped": true},
   "adapter": {"answer": "...", "seconds": 1.23, "skipped": false},
   "image": {"filename": "foto.jpg", "content_type": "image/jpeg", "width": 640, "height": 480, "bytes": 51234},
@@ -248,8 +262,18 @@ Abre el puerto `8000` en el firewall de Windows si el ESP32 no conecta. El servi
 
 ## Notebook y dataset
 
-- `colab_qlora_moondream2.ipynb` conserva la ruta de Google Colab (`/content/drive/MyDrive/...`) sin cambios. Fuera de Colab busca el dataset en la propia carpeta del notebook (`modelo_complementario/archivo_fine_tunning_model_complement/`) y guarda salidas en `modelo_complementario/Modelos/moondream2_qlora/`.
+- `colab_qlora_moondream2.ipynb` conserva la ruta de Google Colab (`/content/drive/MyDrive/...`) sin cambios. Fuera de Colab busca el dataset en la propia carpeta del notebook (`modelo_complementario/archivo_fine_tunning_model_complement/`) y guarda salidas en `modelo_complementario/Modelos/moondream2_qlora/` y `modelo_complementario/Modelos/moondream2_qlora_fusionado/`.
 - `archivo_fine_tunning_model_complement/vlm_dataset.jsonl.txt` es el dataset de ejemplo (10 filas).
+
+### Entrenamiento en español en Colab (T4) y fusión
+
+1. Sube el notebook actualizado y el dataset a Drive y ejecuta las celdas en una T4. La celda de instalacion agrega `sentencepiece>=0.2.0` (necesaria para `MarianTokenizer`).
+2. La celda del dataset usa `TARGET_LANGUAGE = "es"`. Las respuestas humanas (`answer`/`respuesta`/`target`/`caption`/`response`) se usan tal cual; las filas que solo tienen pregunta en español generan una pseudo-etiqueta con el modelo base y la traducen al español con `Helsinki-NLP/opus-mt-en-es` (MarianMT local). La caché nueva es `moondream2_pseudo_labels_cache_es.json` (`PSEUDO_CACHE_VERSION = 2`, incluye idioma y traductor); las cachés inglesas antiguas se ignoran. Si una generacion o traduccion falla, la fila se omite en lugar de entrenar con texto en ingles. Al terminar se libera el traductor de la VRAM.
+3. Ejecuta entrenamiento, inferencia posterior y guardado del adaptador como antes.
+4. Ejecuta la celda **10. Fusión QLoRA -> modelo denso para inferencia**: libera el modelo 4-bit, carga `vikhyatk/moondream2` @ `2025-06-21` en fp16 sin cuantizar, aplica `merge_and_unload(safe_merge=True)` y guarda `moondream2_qlora_fusionado` con `model.safetensors`, `config.json` completo, todos los `.py` del snapshot, tokenizer y `moondream2_merge_info.json`. Con `EXPORT_MERGED_ZIP = True` genera tambien el ZIP grande (desactivado por defecto). La verificacion recarga el directorio fusionado y repite las consultas de `after_predictions` (los textos pueden variar levemente respecto al adaptador 4-bit por precision numerica).
+5. Descarga la carpeta `moondream2_qlora_fusionado` (o su ZIP si lo activaste) y usala en este equipo con `--model-dir RUTA --no-adapter` como se indica arriba. El ZIP pequeno `moondream2_qlora.zip` sigue disponible para cargar el adaptador PEFT sobre la base original.
+
+En la inferencia, el adaptador actual (entrenado antes del cambio) respondia en ingles porque sus pseudo-etiquetas se generaron en ingles; hay que reentrenar en Colab con el notebook actualizado para obtener respuestas en español.
 
 ## Que se versiona en git
 
@@ -260,7 +284,9 @@ Si quieres versionar el adaptador entrenado (ZIP o carpeta) junto al codigo, com
 ## Solucion de problemas
 
 - **`Faltan dependencias...` / no importa `fastapi`**: ejecuta `python instalar_dependencias.py` (o `python -m pip install -r requirements.txt`).
-- **`No se indico --adapter y no se encontro moondream2_qlora.zip`**: coloca el ZIP en `modelo_complementario/`, en el directorio actual o en Descargas, o pasa `--adapter RUTA`; si solo quieres el modelo base usa `--no-adapter`.
+- **`No se indico --adapter y no se encontro moondream2_qlora.zip`**: coloca el ZIP en `modelo_complementario/`, en el directorio actual o en Descargas, o pasa `--adapter RUTA`; si solo quieres el modelo base (o usas un modelo fusionado) usa `--no-adapter`.
+- **`El modelo ... ya contiene el LoRA fusionado ... no se puede cargar otro adaptador encima`**: estas apuntando `--model-dir` a `moondream2_qlora_fusionado` y ademas pasaste `--adapter RUTA`. Quita `--adapter` (o usa `--no-adapter`) para usar los pesos fusionados; el LoRA ya esta incorporado.
+- **El adaptador responde en ingles**: las pseudo-etiquetas del entrenamiento anterior se generaron en ingles. Reentrena en Colab con el notebook actualizado (pseudo-etiquetas traducidas al español) y usa el adaptador o el modelo fusionado nuevos; revisa en el resumen del dataset que `respuestas_humanas`/`pseudo_traducidas_nuevas` sean coherentes y que las respuestas humanas esten en español.
 - **El adaptador no carga**: debe contener `adapter_config.json` y `adapter_model.safetensors`, con `peft_type=LORA` y `task_type=FEATURE_EXTRACTION`. Si el ZIP esta corrupto o tiene rutas inseguras se rechaza.
 - **`Se solicito --device cuda pero torch no detecta...`**: el mensaje incluye el diagnostico (torch instalado, build CUDA de torch, driver y CUDA del driver) y el comando sugerido. Causas tipicas: `torch` CPU instalado, driver NVIDIA desactualizado o sin GPU visible. Ejecuta `python instalar_dependencias.py` (o `--cuda` para exigir GPU), reinicia la terminal y revisa `/api/health` → bloque `cuda` (`reason`, `hint`).
 - **Con GPU NVIDIA no usa CUDA**: abre la web y revisa la tarjeta **Servidor: dispositivo y modelo**; con `auto` deberia mostrar `CUDA: Si · CUDA 13.0` (o el build instalado). Si dice `GPU detectada, CUDA no utilizable`, ejecuta `python instalar_dependencias.py`: si el `torch` instalado es CPU lo reemplaza por el wheel CUDA adecuado para tu driver (cualquier 13.x → `cu130`); si ya habia un `torch` CUDA funcionando, no lo toca. Luego reinicia el servidor.

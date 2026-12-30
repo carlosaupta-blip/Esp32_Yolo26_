@@ -779,7 +779,7 @@
         <div class="logo" aria-hidden="true">M</div>
         <div>
           <h1>Moondream2 local</h1>
-          <p class="subtitle">Inferencia de imagenes con adaptador LoRA &middot; listo para ESP32</p>
+          <p class="subtitle">Inferencia de imagenes con modelo base, LoRA o fusionado &middot; listo para ESP32</p>
         </div>
       </div>
       <div id="status-pill" class="pill" role="status" aria-live="polite" title="Estado del modelo en el servidor">
@@ -1350,7 +1350,7 @@ Content-Type: image/jpeg
           adapterAnswer.textContent = (data.answer || "").trim() || "(respuesta vacia)";
         } else {
           adapterBox.hidden = false;
-          adapterLabel.textContent = "Modelo base (sin adaptador)";
+          adapterLabel.textContent = (data.merged ? "Modelo fusionado (sin PEFT)" : "Modelo base (sin adaptador)");
           adapterTime.textContent = base && base.seconds != null ? base.seconds.toFixed(2) + " s" : "";
           adapterAnswer.textContent = (data.answer || "").trim() || "(respuesta vacia)";
         }
@@ -1410,7 +1410,9 @@ Content-Type: image/jpeg
           if (cfg) applyConfigInfo(cfg, h);
           reloadingModel = !!(h.reloading || (cfg && cfg.reloading));
           serverReady = !!(h.loaded && !reloadingModel);
-          defaultAdapterLabel = h.adapter_loaded ? "Adaptador LoRA" : "Modelo base";
+          defaultAdapterLabel = h.adapter_loaded
+            ? "Adaptador LoRA"
+            : (h.merged ? "Modelo fusionado (LoRA incorporado)" : "Modelo base");
           if (busy) updateInferProgressFromHealth(h);
           if (reloadingModel) {
             setStatus("warn", "Recargando modelo...");
@@ -1427,7 +1429,7 @@ Content-Type: image/jpeg
             }
           } else if (h.loaded) {
             var dev = h.device === "cuda" ? "GPU " + ((h.gpu && h.gpu.name) || "CUDA") : "CPU";
-            var suffix = h.adapter_loaded ? " · LoRA" : " · solo base";
+            var suffix = h.adapter_loaded ? " · LoRA" : (h.merged ? " · fusionado" : " · solo base");
             setStatus("ok", dev + " · " + h.dtype + suffix);
           } else if (h.reload_error) {
             setStatus("err", "Error al recargar el modelo");

@@ -529,6 +529,15 @@ El firmware guarda la configuración y comprueba la disponibilidad del servidor 
   real confirmado por el servidor (`/api/health` → bloque `inference`: activo, dispositivo,
   tiempo, pasada, caracteres y texto parcial), además de la subida de la imagen y el
   cronómetro; el contrato de `/api/health` solo se amplió con ese bloque opcional.
+- El servidor puede usar el modelo base, el adaptador LoRA PEFT o el **modelo fusionado**
+  (`Modelos/moondream2_qlora_fusionado`, fp16 sin PEFT) generado por la celda de fusión del
+  notebook de Colab. Para el modelo fusionado se arranca con
+  `python web_moondream2.py --model-dir "RUTA\moondream2_qlora_fusionado" --no-adapter`
+  (el motor también detecta la marca `moondream2_merge_info.json` y omite el adaptador);
+  `/api/health` añade `merged`/`merged_info` y la web lo etiqueta como **Modelo fusionado**.
+  El notebook entrena en español (respuestas humanas tal cual y pseudo-etiquetas traducidas
+  con `Helsinki-NLP/opus-mt-en-es`); hay que reentrenar para que el adaptador responda en
+  español. El contrato HTTP que consume el firmware no cambió.
 
 Endpoints del panel:
 

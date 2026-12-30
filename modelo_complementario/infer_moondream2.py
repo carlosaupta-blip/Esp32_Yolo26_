@@ -109,7 +109,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-adapter",
         action="store_true",
-        help="Ignora el adaptador LoRA y usa solo el modelo base",
+        help="Ignora el adaptador LoRA y usa solo el modelo base o el modelo fusionado",
     )
     parser.add_argument(
         "--extract-dir",
@@ -121,7 +121,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--model-dir",
         type=Path,
         default=md.default_model_dir(),
-        help="Carpeta local para el snapshot del modelo base (se descarga ahi si falta)",
+        help="Carpeta local del snapshot base o del modelo fusionado (si falta el base, se descarga)",
     )
     parser.add_argument(
         "--device",
@@ -168,8 +168,14 @@ def _print_header(engine: md.MoondreamEngine) -> None:
     info = engine.model_info()
     adapter = engine.adapter_info()
     mem_free, mem_total = md.available_memory_bytes()
+    if info.get("merged"):
+        mode_label = "Moondream2 + LoRA fusionado (sin PEFT)"
+    elif adapter:
+        mode_label = "Moondream2 + adaptador LoRA"
+    else:
+        mode_label = "Moondream2 base"
     print("=" * 78)
-    print("Inferencia local - Moondream2 + adaptador LoRA")
+    print(f"Inferencia local - {mode_label}")
     print("=" * 78)
     if info.get("device") == "cuda":
         dev_label = f"cuda ({info.get('gpu_name')}, {(info.get('vram_bytes') or 0) / (1024 ** 3):.2f} GiB)"
@@ -184,6 +190,13 @@ def _print_header(engine: md.MoondreamEngine) -> None:
             f"  LoRA         : r={adapter['r']} | alpha={adapter['lora_alpha']} | "
             f"task_type={adapter['task_type']} | modulos={adapter['modules']} | "
             f"params={adapter['parameters']:,}"
+        )
+    elif info.get("merged"):
+        merged = info.get("merged_info") or {}
+        print(
+            "Adaptador      : (fusionado en los pesos; sin PEFT"
+            + (f", idioma={merged['target_language']}" if merged.get("target_language") else "")
+            + ")"
         )
     else:
         print("Adaptador      : (ninguno: solo modelo base)")

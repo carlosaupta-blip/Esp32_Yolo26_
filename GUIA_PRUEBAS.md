@@ -189,6 +189,16 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
       píldora superior muestra `Infiriendo en GPU/CPU`. En ese momento
       `curl http://IP_PC:8000/api/health` incluye `inference.active: true`; al terminar
       pasa a `active: false` con `completed` incrementado y la respuesta normal.
+- [ ] Modelo fusionado (tras reentrenar y ejecutar la celda de fusión en Colab): arrancar
+      `python web_moondream2.py --model-dir "RUTA\moondream2_qlora_fusionado" --no-adapter`
+      (o sin `--no-adapter` si no se pasa `--adapter`); `GET /api/health` debe mostrar
+      `merged: true`, `adapter_loaded: false` y `status: "ok"`, la web debe indicar
+      **Modelo fusionado** y la inferencia debe responder en español. Si se pasa `--adapter`
+      junto al modelo fusionado, el arranque debe fallar con un mensaje claro.
+- [ ] Adaptador PEFT reentrenado en español: arrancar con `--adapter` sobre la base original;
+      `/api/health` muestra `adapter_loaded: true`, `merged: false` y las respuestas deben
+      estar en español (las del adaptador anterior en inglés eran esperadas por sus
+      pseudo-etiquetas inglesas).
 - [ ] Opcional HTTPS: marcar TLS con un servidor con certificado válido; debe
       conectar usando el CA bundle compilado.
 

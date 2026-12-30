@@ -305,7 +305,7 @@ def create_app(
 
     app = FastAPI(
         title="Moondream2 local",
-        description="Inferencia local de Moondream2 + adaptador LoRA (CPU o GPU CUDA).",
+        description="Inferencia local de Moondream2 (base, adaptador LoRA o fusionado) en CPU o GPU CUDA.",
         version="1.0.0",
         lifespan=lifespan,
     )
@@ -595,6 +595,7 @@ def create_app(
             "config_path": str(app.state.config_path),
             "config_saved": app.state.config_path.is_file(),
             "cuda": md.cuda_status(),
+            "merged": bool(getattr(eng, "merged_info", None)),
         }
 
     def _health_payload() -> dict[str, Any]:
@@ -618,6 +619,8 @@ def create_app(
                 "gpu": None,
                 "adapter_loaded": False,
                 "adapter": None,
+                "merged": False,
+                "merged_info": None,
                 "loaded_at": None,
                 "uptime_seconds": None,
                 "versions": md.versions_dict(),
@@ -723,6 +726,7 @@ def create_app(
             "base_answer": base["answer"] if base and not base.get("skipped") else None,
             "compare_base": bool(result["compare_base"]),
             "adapter_loaded": bool(result["adapter_loaded"]),
+            "merged": bool(getattr(eng, "merged_info", None)),
             "base": base,
             "adapter": adapter,
             "image": image_meta,
@@ -936,22 +940,26 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="web_moondream2.py",
         description=(
-            "Servidor web local de Moondream2 + adaptador LoRA. Carga el modelo una sola vez "
-            "y expone la interfaz en / y la API en /api/infer y /api/infer/raw."
+            "Servidor web local de Moondream2 (base, adaptador LoRA o modelo fusionado). "
+            "Carga el modelo una sola vez y expone la interfaz en / y la API en /api/infer y /api/infer/raw."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--host", default="127.0.0.1", help="Interfaz de red (usa 0.0.0.0 para LAN/ESP32)")
     parser.add_argument("--port", type=_port_int, default=8000, help="Puerto HTTP")
     parser.add_argument("--adapter", default=None, help="ZIP o carpeta del adaptador LoRA (por defecto se busca solo)")
-    parser.add_argument("--no-adapter", action="store_true", help="Usar solo el modelo base, sin adaptador LoRA")
+    parser.add_argument(
+        "--no-adapter",
+        action="store_true",
+        help="Usar solo el modelo base o fusionado, sin adaptador LoRA",
+    )
     parser.add_argument("--extract-dir", type=Path, default=None, help="Carpeta destino para extraer el ZIP del adaptador")
     parser.add_argument(
         "--model-dir",
         type=Path,
         default=None,
         help=(
-            "Carpeta local del modelo base (por defecto: web_config.json si existe; "
+            "Carpeta local del modelo base o fusionado (por defecto: web_config.json si existe; "
             f"si no, {md.default_model_dir()})"
         ),
     )

@@ -55,6 +55,8 @@ import cuda_probe
 
 MODEL_ID = "vikhyatk/moondream2"
 MODEL_REVISION = "2025-06-21"
+# Marca que deja la celda de fusion del notebook QLoRA en la carpeta del modelo denso.
+MERGED_MARKER_NAME = "moondream2_merge_info.json"
 
 DEFAULT_PROMPT = "Describe la imagen."
 DEFAULT_MAX_TOKENS = 64
@@ -100,6 +102,7 @@ REQUIRED_MODEL_FILES = (
 )
 
 torch: Any = None
+_np: Any = None
 
 try:
     import numpy as _np  # noqa: F401  (lo usa el codigo remoto de Moondream)
@@ -138,6 +141,20 @@ def default_model_dir() -> Path:
     """Carpeta local del snapshot base (se mantiene la ruta usada antes para reutilizarla)."""
     revision = MODEL_REVISION.replace("-", "_")
     return Path.home() / ".cache" / "moondream2_cpu" / f"moondream2_{revision}"
+
+
+def read_merged_model_info(model_dir: Optional[str | Path]) -> Optional[dict[str, Any]]:
+    """Devuelve la marca de un modelo fusionado QLoRA -> denso si existe y es valida."""
+    if not model_dir:
+        return None
+    marker = Path(model_dir).expanduser() / MERGED_MARKER_NAME
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and data.get("merged") is True:
+        return data
+    return None
 
 
 def available_memory_bytes() -> tuple[Optional[int], Optional[int]]:
@@ -653,21 +670,51 @@ def _rebuild_nonpersistent_buffers(model: Any, device: "torch.device") -> None:
 
 
 def _patch_prepare_crops_for_dtype(hf_module: Any, dtype: "torch.dtype") -> None:
-    """En fp16 (GPU anterior a Ampere) los crops deben salir en fp16, no bfloat16.
+    """Instala una version segura de prepare_crops para el dispositivo/dtype destino.
 
-    El codigo remoto de 2025-06-21 crea los crops con dtype=torch.bfloat16 fijo
-    en prepare_crops; el modulo moondream.py lo llama para el vision encoder.
+    El codigo remoto de 2025-06-21 crea los crops fijando dtype=torch.bfloat16 y
+    hace la conversion uint8 -> bfloat16 directamente en CUDA dentro de
+    prepare_crops. En Windows con CUDA 13 esa ruta provoco un access violation
+    nativo (vision.py linea 36) al inferir en GPU. Aqui se calcula el recorte y
+    la normalizacion en float32 sobre CPU, se deja el tensor contiguo y se
+    transfiere al dispositivo/dtype final (bfloat16 o float16).
     """
     md_module = sys.modules[hf_module.MoondreamModel.__module__]
     original = getattr(md_module, "prepare_crops", None)
     if original is None:
         return
+    if getattr(original, "_moondream_crops_wrapper", False):
+        return
 
-    def _prepare_crops_cast(image: Any, config: Any, device: Any) -> tuple["torch.Tensor", Any]:
-        crops, tiling = original(image, config, device)
-        return crops.to(dtype=dtype), tiling
+    overlap_crop_image = getattr(original, "__globals__", {}).get("overlap_crop_image")
 
-    md_module.prepare_crops = _prepare_crops_cast
+    def _prepare_crops_safe(image: Any, config: Any, device: Any) -> tuple["torch.Tensor", Any]:
+        if overlap_crop_image is not None and _np is not None:
+            np_image = _np.array(image.convert("RGB"))
+            overlap_crops = overlap_crop_image(
+                np_image,
+                max_crops=config.max_crops,
+                overlap_margin=config.overlap_margin,
+            )
+            all_crops = _np.ascontiguousarray(
+                _np.transpose(overlap_crops["crops"], (0, 3, 1, 2))
+            )
+            crops = torch.from_numpy(all_crops).to(dtype=torch.float32)
+            crops.div_(255.0).sub_(0.5).div_(0.5)
+            # Convertir dtype en CPU y transferir solo bytes al dispositivo destino:
+            # evita la conversion directa uint8/bfloat16 dentro de kernels CUDA.
+            crops = crops.to(dtype=dtype).contiguous().to(device=device).contiguous()
+            return crops, overlap_crops["tiling"]
+        # Respaldo si cambia la implementacion remota: procesa en CPU con el codigo
+        # original y luego transfiere el resultado ya contiguo al destino.
+        crops, tiling = original(image, config, torch.device("cpu"))
+        return crops.to(dtype=dtype).contiguous().to(device=device).contiguous(), tiling
+
+    _prepare_crops_safe._moondream_crops_wrapper = True
+    _prepare_crops_safe._moondream_crops_orig = original
+    _prepare_crops_safe.__name__ = "prepare_crops"
+    _prepare_crops_safe.__module__ = original.__module__
+    md_module.prepare_crops = _prepare_crops_safe
 
 
 def _validate_base_model(model: Any, device_info: DeviceInfo) -> None:
@@ -734,8 +781,7 @@ def load_base_model(
     with torch.device("meta"):
         model = hf_module.HfMoondream(config)
 
-    if dtype != torch.bfloat16:
-        _patch_prepare_crops_for_dtype(hf_module, dtype)
+    _patch_prepare_crops_for_dtype(hf_module, dtype)
 
     weights_path = model_dir / "model.safetensors"
     dest_label = "GPU CUDA" if device_info.is_cuda else "CPU"
@@ -1166,6 +1212,7 @@ class MoondreamEngine:
         self.adapter_config: Optional[dict[str, Any]] = None
         self.adapter_modules: int = 0
         self.adapter_params: int = 0
+        self.merged_info: Optional[dict[str, Any]] = None
 
         self._loaded = False
         self._closed = False
@@ -1184,7 +1231,10 @@ class MoondreamEngine:
             "model_dir": str(self.model_dir or self.model_dir_arg),
             "device": self.device_info.device if self.device_info else None,
             "dtype": self.device_info.dtype_name if self.device_info else None,
+            "merged": bool(self.merged_info),
         }
+        if self.merged_info is not None:
+            info["merged_info"] = dict(self.merged_info)
         if self.device_info is not None and self.device_info.is_cuda:
             info["gpu_name"] = self.device_info.gpu_name
             info["vram_bytes"] = self.device_info.vram_bytes
@@ -1228,6 +1278,8 @@ class MoondreamEngine:
             "gpu": None,
             "adapter_loaded": self.peft_model is not None,
             "adapter": self.adapter_info(),
+            "merged": bool(self.merged_info),
+            "merged_info": dict(self.merged_info) if self.merged_info is not None else None,
             "loaded_at": self._loaded_at,
             "uptime_seconds": round(time.time() - self._loaded_at, 1) if self._loaded_at else None,
             "versions": versions_dict(),
@@ -1284,6 +1336,25 @@ class MoondreamEngine:
                     f"Se recomiendan ~{MIN_AVAILABLE_RAM_WARN / 1e9:.1f} GB libres para cargar "
                     "los pesos + caches. Cierra apps pesadas para evitar MemoryError."
                 )
+
+        # Un modelo fusionado ya incluye el LoRA en los pesos densos: no se le debe
+        # aplicar otro adaptador PEFT encima (se omitiria el adaptador por defecto
+        # aunque no se pase --no-adapter).
+        merged_info = read_merged_model_info(self.model_dir_arg)
+        if merged_info is not None:
+            if self.use_adapter:
+                if self.adapter_arg is not None:
+                    raise RuntimeError(
+                        f"El modelo en {self.model_dir_arg} ya contiene el LoRA fusionado "
+                        f"({MERGED_MARKER_NAME}); no se puede cargar otro adaptador encima. "
+                        "Usa --no-adapter o indica un modelo base."
+                    )
+                self.use_adapter = False
+                self._log(
+                    f"[Modelo] Modelo fusionado detectado ({MERGED_MARKER_NAME}); "
+                    "se omite el adaptador PEFT y se usan los pesos densos directamente."
+                )
+        self.merged_info = merged_info
 
         # El adaptador se prepara antes de cargar el modelo: si falta, falla rapido.
         adapter_dir: Optional[Path] = None
@@ -1346,6 +1417,7 @@ class MoondreamEngine:
                 if module_name == package_name or module_name.startswith(package_name + "."):
                     sys.modules.pop(module_name, None)
         self.package_name = None
+        self.merged_info = None
         self._loaded = False
 
     def close(self) -> None:
