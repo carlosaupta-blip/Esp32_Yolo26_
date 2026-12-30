@@ -199,6 +199,21 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
       `/api/health` muestra `adapter_loaded: true`, `merged: false` y las respuestas deben
       estar en español (las del adaptador anterior en inglés eran esperadas por sus
       pseudo-etiquetas inglesas).
+- [ ] Estabilidad de inferencia en GPU (sin cierres silenciosos):
+  - [ ] CLI aislado sin web ni adaptador:
+        `python infer_moondream2.py --device cuda --no-adapter --no-compare-base --debug-cuda --max-tokens 16 --temperature 0 --image "RUTA\foto.jpg" --prompt "Describe la imagen."`
+        Termina con respuesta y código 0; en consola aparecen `[Crops]` (recorte PIL/pyvips,
+        normalización NumPy y transferencia), `[Etapa]` (`encode_image`, `_run_vision_encoder`,
+        `_vis_enc`, `_vis_proj`, `_prefill`, `_decode_one_tok`) y `[CUDA] sync OK`.
+  - [ ] CLI con adaptador (`--adapter "RUTA\moondream2_qlora.zip"`) también termina sin crash.
+  - [ ] Web en GPU: `python web_moondream2.py --device cuda --no-adapter --debug-cuda`;
+        una inferencia desde la web responde y `server_web.log` muestra la secuencia completa
+        (`[Diagnostico]`, `[Crops]`, `[Etapa]`, `[Inferencia] inicio` y `fin ok=True`), sin un
+        nuevo volcado en `server_crash.log`; el hilo del motor figura como `moondream-engine`
+        en `faulthandler`.
+  - [ ] Si falla, repetir el CLI y la web con `--dtype float16`; adjuntar `server_web.log` y
+        `server_crash.log` con la última etapa registrada para identificar si el fallo es de
+        entorno CUDA/torch, de PEFT o del hilo del servidor.
 - [ ] Opcional HTTPS: marcar TLS con un servidor con certificado válido; debe
       conectar usando el CA bundle compilado.
 

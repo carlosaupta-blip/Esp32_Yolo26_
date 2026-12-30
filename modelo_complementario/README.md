@@ -50,7 +50,7 @@ python web_moondream2.py --host 0.0.0.0 --port 8000
 
 ## Requisitos
 
-- Python 3.13 (probado con 3.13.4; sirve 3.11+ si hay wheels de las dependencias).
+- Python 3.11+ si hay wheels de las dependencias (probado en CPU con 3.13.4 y en GPU con 3.15.3).
 - ~5 GB libres en disco para descargar el modelo base si aun no esta en cache.
 - Para CPU: idealmente ~6 GB de RAM libre al cargar (el modelo pesa ~3.85 GB en `bfloat16` mas caches/activaciones). En CPU funciona, pero es lento.
 - Para GPU NVIDIA: ~6-8 GiB de VRAM recomendados y driver con CUDA 12.1 o superior (incluye cualquier driver CUDA 13.x, p. ej. 13.3). El instalador elige el indice CUDA mas adecuado (`cu130` para 13.x, `cu128` para 12.8+, `cu126` para 12.1–12.7).
@@ -69,9 +69,9 @@ Que hace el instalador:
 
 1. Busca `nvidia-smi` (PATH y rutas tipicas de Windows/Linux) y obtiene GPU, VRAM, driver y version de CUDA del driver.
 2. Decide `torch`:
-   - **Con GPU NVIDIA y un `torch` CUDA ya operativo**: ejecuta una sonda en subproceso (`torch.cuda.is_available()`); si CUDA funciona, **conserva ese `torch` sin reinstalarlo**, sea cual sea su version exacta (por ejemplo `2.9.1+cu128` o `2.11.0+cu130`).
-   - **Con GPU NVIDIA y `torch` CPU (o CUDA no utilizable)**: instala `torch==2.11.0+cu130|cu128|cu126` desde el indice oficial de PyTorch. Cualquier driver CUDA 13.x (13.0, 13.3, ...) usa `cu130` por compatibilidad de version menor; los 12.8+ usan `cu128` y los 12.1–12.7 `cu126`.
-   - **Sin GPU NVIDIA**: si ya existe un `torch` instalado (por ejemplo `2.11.0+cpu`) **no lo toca**; si no existe, instala `torch==2.11.0+cpu`.
+   - **Con GPU NVIDIA y un `torch` CUDA ya operativo**: ejecuta una sonda en subproceso (`torch.cuda.is_available()`); si CUDA funciona, **conserva ese `torch` sin reinstalarlo**, sea cual sea su version exacta (por ejemplo `2.14.0+cu130`, que es la version objetivo del proyecto).
+   - **Con GPU NVIDIA y `torch` CPU (o CUDA no utilizable)**: instala `torch==2.14.0+cu130|cu128|cu126` desde el indice oficial de PyTorch. Cualquier driver CUDA 13.x (13.0, 13.3, ...) usa `cu130` por compatibilidad de version menor; los 12.8+ usan `cu128` y los 12.1–12.7 `cu126`.
+   - **Sin GPU NVIDIA**: si ya existe un `torch` instalado (por ejemplo `2.14.0+cpu`) **no lo toca**; si no existe, instala `torch==2.14.0+cpu`.
 3. Instala `requirements.txt` (incluye FastAPI, Uvicorn y `python-multipart` para la web).
 4. Verifica en un subproceso que `torch`, CUDA y todos los modulos importan correctamente; imprime el build CUDA de `torch` (`torch_cuda_build`), `cuda_device_count`, `cuda_device` y `cuda_capability` (`sm_XX`).
 
@@ -94,7 +94,7 @@ En Windows puede usarse `py` en lugar de `python`.
   - Windows: `C:\Users\<usuario>\.cache\moondream2_cpu\moondream2_2025_06_21`
   - Linux: `~/.cache/moondream2_cpu/moondream2_2025_06_21`
 - Si esa carpeta ya tiene el snapshot completo, no se vuelve a descargar. Puedes usar `--model-dir RUTA` para indicar otra carpeta, o cambiarla en caliente desde la interfaz web (se guarda en `web_config.json` para ese equipo; p. ej. `C:` en un equipo y `D:` en otro).
-- Los pesos se cargan tensor por tensor directo al dispositivo y `dtype` final (`bfloat16` en CPU y GPU Ampere+, `float16` en GPU anteriores como T4), evitando duplicar los ~3.85 GB en RAM.
+- Los pesos se cargan tensor por tensor directo al dispositivo y `dtype` final (`bfloat16` en CPU y GPU Ampere+, `float16` en GPU anteriores como T4), evitando duplicar los ~3.85 GB en RAM. En GPU se puede forzar `--dtype float16` o `--dtype bfloat16` para diagnosticar (en CPU se ignora y se usa `bfloat16`).
 
 ## Adaptador LoRA
 
@@ -129,7 +129,7 @@ python infer_moondream2.py --image foto.jpg --prompt "Describe la imagen." --no-
 python infer_moondream2.py --image foto.jpg --adapter "C:\Descargas\moondream2_qlora.zip" --output-json resultado.json
 ```
 
-Parametros utiles: `--device auto|cpu|cuda` (por defecto `auto`: usa CUDA si `torch.cuda.is_available()`), `--max-tokens 64`, `--temperature 0.0` (0 = greedy/determinista), `--top-p 0.3`, `--seed 42`, `--no-compare-base` (una sola pasada: solo adaptador; mas rapido), `--no-adapter`, `--model-dir`, `--extract-dir`.
+Parametros utiles: `--device auto|cpu|cuda` (por defecto `auto`: usa CUDA si `torch.cuda.is_available()`), `--dtype auto|float16|bfloat16` (precision en GPU; `auto` usa `bfloat16` en `sm_80+` y `float16` en GPUs anteriores), `--debug-cuda` (registra cada etapa de `prepare_crops`/inferencia y sincroniza CUDA para localizar cierres nativos; mas lento), `--max-tokens 64`, `--temperature 0.0` (0 = greedy/determinista), `--top-p 0.3`, `--seed 42`, `--no-compare-base` (una sola pasada: solo adaptador; mas rapido), `--no-adapter`, `--model-dir`, `--extract-dir`.
 
 Si se omite `--prompt`, se usa `"Describe la imagen."`. El JSON de salida mantiene las claves del script anterior (`timestamp`, `model`, `adapter`, `image`, `prompt`, `generation`, `results.base`, `results.adapter`, `total_seconds`, `versions`) y agrega `adapter.modules`/`adapter.parameters`.
 
@@ -152,7 +152,7 @@ python web_moondream2.py                          # http://127.0.0.1:8000/
 python web_moondream2.py --host 0.0.0.0 --port 8000   # accesible desde LAN / ESP32
 ```
 
-El modelo se carga una vez antes de aceptar peticiones; las inferencias se serializan con un lock interno del motor. Opciones: `--device auto|cpu|cuda` (por defecto `auto`), `--adapter`, `--no-adapter`, `--extract-dir`, `--model-dir`, `--max-upload-mb 20`, `--max-tokens-limit 512`.
+El modelo se carga una vez antes de aceptar peticiones; las inferencias se serializan con un lock interno del motor. La carga, las inferencias, las recargas y el cierre se ejecutan en un unico hilo dedicado (`moondream-engine`) para no cambiar de hilo alrededor de CUDA. Opciones: `--device auto|cpu|cuda` (por defecto `auto`), `--dtype auto|float16|bfloat16` (precision en GPU), `--debug-cuda` (breadcrumbs y sincronizacion CUDA en `server_web.log`, mas lento), `--adapter`, `--no-adapter`, `--extract-dir`, `--model-dir`, `--max-upload-mb 20`, `--max-tokens-limit 512`.
 
 Precedencia de configuracion al arrancar: argumento explicito de CLI (`--device` / `--model-dir`) > `web_config.json` (guardado desde la web) > valores por defecto (`auto` y la cache del usuario). El archivo `web_config.json` es local de cada equipo y no se versiona en git.
 
@@ -255,7 +255,7 @@ Abre el puerto `8000` en el firewall de Windows si el ESP32 no conecta. El servi
 ## Notas de rendimiento y GPU
 
 - En CPU se usa `bfloat16`; la primera inferencia incluye la codificacion visual y es la mas lenta. En un equipo con poca RAM/CPU puede tardar bastante mas que en GPU.
-- En CUDA: `bfloat16` para `sm_80+` (Ampere, Ada, Hopper, Blackwell) y `float16` para GPUs anteriores (por ejemplo Tesla T4 `sm_75`; se parchea `prepare_crops` para que los crops salgan en `float16`).
+- En CUDA: `bfloat16` para `sm_80+` (Ampere, Ada, Hopper, Blackwell) y `float16` para GPUs anteriores (por ejemplo Tesla T4 `sm_75`; `prepare_crops` se parchea para que los crops salgan en el dtype final). En `prepare_crops` el recorte, el paso a `float32` y la normalizacion se hacen en NumPy; a PyTorch solo se transfiere al final el tensor ya normalizado y contiguo, y con `--debug-cuda` se sincroniza CUDA tras la transferencia y tras cada etapa del encoder/decoder. Si se sospecha de `bfloat16` en Windows/CUDA 13, `--dtype float16` fuerza esa precision sin cambiar el resto.
 - Si hay menos de ~5.5 GiB de VRAM se muestra una advertencia; si ocurre OOM se sugiere cerrar apps de GPU, reducir `max_tokens` o usar `--device cpu`. En CPU se advierte si la RAM libre es menor a ~5.2 GB.
 - En cada pasada se liberan los KV cache (~0.4 GB) y se hace `gc.collect()`/`empty_cache()` al terminar; el modelo base y el adaptador quedan cargados para la siguiente inferencia.
 - Para `max_tokens`, el motor valida que `imagen (730 tokens) + prompt + max_tokens` no exceda el contexto de 2048; si te pasas, reduce `max_tokens` o acorta el prompt.
@@ -293,7 +293,11 @@ Si quieres versionar el adaptador entrenado (ZIP o carpeta) junto al codigo, com
 - **Cambiar de equipo (ruta `C:` vs `D:`)**: en el otro equipo abre la web, escribe la carpeta del modelo en **Carpeta del modelo** (p. ej. `D:\modelos\moondream2_2025_06_21`) y pulsa **Aplicar y recargar modelo**; o pasa `--model-dir "D:\..."`. La eleccion se guarda en `web_config.json` de ese equipo; si la carpeta no existe alli se descarga.
 - **El servidor no arranca por `web_config.json` con `cuda` en un equipo sin GPU**: borra `web_config.json` o inicia con `--device auto` o `--device cpu` (el argumento de CLI tiene prioridad sobre el archivo).
 - **OOM de GPU/RAM**: cierra programas pesados, reduce `--max-tokens`/`max_tokens`, ejecuta con `--device cpu` o usa una GPU con ~6-8 GiB de VRAM.
-- **El servidor se cierra solo al lanzar una inferencia**: ejecutalo desde una terminal (`python web_moondream2.py`) para ver el codigo de salida y revisa `server_web.log` (eventos: inicio/fin/error de cada inferencia con dispositivo y pasadas) y `server_crash.log` (volcado de `faulthandler` si hubo un crash nativo de CUDA/torch, con el hilo y la traza). Ambos archivos viven en `modelo_complementario/`, se ignoran en git y se vacian/rotan manualmente. Para aislar el problema: prueba la misma imagen y prompt con `python infer_moondream2.py --image ...` (usa el mismo motor sin el servidor web); si el CLI tambien falla en GPU, es del entorno CUDA/torch o de la VRAM; si solo falla la web, adjunta `server_web.log` y `server_crash.log`.
+- **El servidor se cierra solo al lanzar una inferencia**: ejecutalo desde una terminal (`python web_moondream2.py`) para ver el codigo de salida y revisa `server_web.log` (eventos: inicio/fin/error de cada inferencia con dispositivo y pasadas) y `server_crash.log` (volcado de `faulthandler` si hubo un crash nativo de CUDA/torch, con el hilo y la traza). Ambos archivos viven en `modelo_complementario/`, se ignoran en git y se vacian/rotan manualmente. Para localizar el punto exacto, arranca con `--debug-cuda`: el log muestra `[Diagnostico]`, `[Crops]` (modo PIL/pyvips, forma, normalizacion y transferencia), `[Etapa]` (`encode_image`, `_run_vision_encoder`, `_vis_enc`, `_vis_proj`, `_prefill`, `_decode_one_tok`) y `[CUDA] sync OK`; el hilo del motor aparece como `moondream-engine`. Aisla primero el problema con CLI en GPU:
+  1. Sin adaptador ni web: `python infer_moondream2.py --device cuda --no-adapter --no-compare-base --debug-cuda --max-tokens 16 --temperature 0 --image "RUTA\foto.jpg" --prompt "Describe la imagen."`
+  2. Con adaptador: el mismo comando agregando `--adapter "RUTA\moondream2_qlora.zip"`.
+  3. Web en GPU sin adaptador: `python web_moondream2.py --device cuda --no-adapter --debug-cuda` e infiere desde la web.
+  Si el paso 1 tambien falla, repitelo con `--dtype float16` y con un `torch` CUDA reciente (`cu128`/`cu126` si tu driver lo permite) para descartar el entorno Python/torch/CUDA. Si el CLI funciona y solo falla la web, o si los breadcrumbs muestran la ultima etapa alcanzada, adjunta `server_web.log` y `server_crash.log`.
 - **La web no responde desde el ESP32**: inicia con `--host 0.0.0.0`, usa la IP local de la PC (no `127.0.0.1`), verifica que esten en la misma red y permite el puerto en el firewall.
 - **Puerto ocupado**: usa `--port 8001` (u otro).
 - **Imagen rechazada (400)**: debe ser JPEG/PNG/WEBP/BMP/GIF valida y no superar `--max-upload-mb`.

@@ -538,6 +538,11 @@ El firmware guarda la configuración y comprueba la disponibilidad del servidor 
   El notebook entrena en español (respuestas humanas tal cual y pseudo-etiquetas traducidas
   con `Helsinki-NLP/opus-mt-en-es`); hay que reentrenar para que el adaptador responda en
   español. El contrato HTTP que consume el firmware no cambió.
+  En GPU, la carga, la inferencia, la recarga y el cierre del motor se ejecutan en un único
+  hilo dedicado (`moondream-engine`), y `prepare_crops` normaliza en NumPy antes de transferir
+  a PyTorch/CUDA. Para diagnosticar cierres nativos en GPU se añadió `--debug-cuda` (breadcrumbs
+  con sincronización CUDA en `server_web.log`/consola) y `--dtype float16|bfloat16` para forzar
+  la precisión en GPU; detalles y comandos de aislamiento en `modelo_complementario/README.md`.
 
 Endpoints del panel:
 

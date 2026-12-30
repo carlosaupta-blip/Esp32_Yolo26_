@@ -10,9 +10,9 @@ Que hace al ejecutarlo:
    subproceso con `torch.cuda.is_available()`), se CONSERVA sin reinstalarlo,
    sin importar su version exacta.
 3. Si hay GPU NVIDIA y el torch instalado no usa CUDA, instala
-   `torch==2.11.0+<cu130|cu128|cu126>` segun el driver. Cualquier driver CUDA
+   `torch==2.14.0+<cu130|cu128|cu126>` segun el driver. Cualquier driver CUDA
    13.x (incluido 13.3) usa `cu130` por compatibilidad de version menor.
-4. Sin GPU NVIDIA: instala `torch==2.11.0` (CPU) SOLO si no hay torch instalado.
+4. Sin GPU NVIDIA: instala `torch==2.14.0` (CPU) SOLO si no hay torch instalado.
 5. Instala las demas dependencias de requirements.txt (transformers, peft,
    fastapi, uvicorn, python-multipart, etc.).
 6. Verifica que torch y las librerias cargan correctamente e informa si CUDA

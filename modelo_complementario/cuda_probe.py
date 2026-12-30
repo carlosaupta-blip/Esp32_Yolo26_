@@ -8,9 +8,9 @@ de CUDA reportada por `nvidia-smi`. No importa `torch`: tambien sirve antes de
 instalar PyTorch.
 
 Nota sobre CUDA 13.x: `nvidia-smi` reporta la version maxima de CUDA que soporta
-el driver (por ejemplo `13.3`). PyTorch 2.11.0 solo publica wheels `cu126`,
-`cu128` y `cu130`; por la compatibilidad de version menor de CUDA, un driver
-13.3 puede ejecutar la build `cu130` (misma familia mayor 13). Por eso el indice
+el driver (por ejemplo `13.3`). PyTorch 2.14.0 publica wheels `cu126`, `cu128` y
+`cu130`; por la compatibilidad de version menor de CUDA, un driver 13.3 puede
+ejecutar la build `cu130` (misma familia mayor 13). Por eso el indice
 recomendado para cualquier driver `>= 13.0` es `cu130`.
 """
 
@@ -148,11 +148,11 @@ def parse_version(text: Optional[str]) -> Optional[tuple[int, int]]:
 def choose_cuda_tag(cuda_version: Optional[tuple[int, int]]) -> Optional[str]:
     """Indice CUDA de PyTorch segun la version de CUDA del driver.
 
-    - >= 13.0 (incluye 13.3): `cu130` (torch 2.11.0 solo tiene wheels cu130 en
+    - >= 13.0 (incluye 13.3): `cu130` (torch 2.14.0 usa wheels cu130 en
       la familia 13; compatible por version menor dentro de CUDA 13.x).
     - >= 12.8: `cu128`.
     - >= 12.1: `cu126` (tambien si no se pudo leer la version del driver).
-    - Anterior a 12.1: None (no hay wheel compatible para torch 2.11.0).
+    - Anterior a 12.1: None (no hay wheel compatible para torch 2.14.0).
     """
     if cuda_version is None:
         return "cu126"

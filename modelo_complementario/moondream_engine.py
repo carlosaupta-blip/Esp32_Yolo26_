@@ -37,7 +37,7 @@ import sys
 import threading
 import time
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -440,6 +440,24 @@ class DeviceInfo:
         return data
 
 
+def _normalize_dtype_override(value: Optional[str]) -> Optional[str]:
+    """Normaliza --dtype: auto/None => sin override; float16/bfloat16 => forzado."""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ("", "auto"):
+        return None
+    aliases = {
+        "float16": "float16",
+        "fp16": "float16",
+        "bfloat16": "bfloat16",
+        "bf16": "bfloat16",
+    }
+    if text not in aliases:
+        raise ValueError(f"dtype invalido: {value!r}. Usa auto, float16 o bfloat16.")
+    return aliases[text]
+
+
 def resolve_device(device: str = "auto") -> DeviceInfo:
     """Resuelve dispositivo y dtype: auto -> CUDA si esta disponible, si no CPU.
 
@@ -669,15 +687,46 @@ def _rebuild_nonpersistent_buffers(model: Any, device: "torch.device") -> None:
         model._is_kv_cache_setup = False
 
 
-def _patch_prepare_crops_for_dtype(hf_module: Any, dtype: "torch.dtype") -> None:
+def _cuda_synchronize(
+    device: Any,
+    log: Optional[Callable[[str], None]] = None,
+    label: str = "",
+) -> None:
+    """Sincroniza CUDA para que un error asincrono se reporte en la etapa real."""
+    if torch is None:
+        return
+    try:
+        target = torch.device(device)
+    except Exception:
+        return
+    if target.type != "cuda":
+        return
+    try:
+        torch.cuda.synchronize(target)
+    except Exception as exc:
+        where = f" ({label})" if label else ""
+        raise RuntimeError(
+            f"Fallo CUDA al sincronizar{where}: {type(exc).__name__}: {exc}"
+        ) from exc
+    if log is not None and label:
+        log(f"[CUDA] sync OK: {label}")
+
+
+def _patch_prepare_crops_for_dtype(
+    hf_module: Any,
+    dtype: "torch.dtype",
+    log: Optional[Callable[[str], None]] = None,
+    debug: bool = False,
+) -> None:
     """Instala una version segura de prepare_crops para el dispositivo/dtype destino.
 
     El codigo remoto de 2025-06-21 crea los crops fijando dtype=torch.bfloat16 y
     hace la conversion uint8 -> bfloat16 directamente en CUDA dentro de
-    prepare_crops. En Windows con CUDA 13 esa ruta provoco un access violation
-    nativo (vision.py linea 36) al inferir en GPU. Aqui se calcula el recorte y
-    la normalizacion en float32 sobre CPU, se deja el tensor contiguo y se
-    transfiere al dispositivo/dtype final (bfloat16 o float16).
+    prepare_crops. Para evitar conversiones CPU de PyTorch en esa ruta (donde
+    tambien se observo un access violation nativo en Windows/CUDA 13), aqui el
+    recorte, el cast a float32 y la normalizacion se hacen integramente en NumPy;
+    solo al final se envuelve el array normalizado con torch.from_numpy y se
+    transfiere al dispositivo/dtype destino.
     """
     md_module = sys.modules[hf_module.MoondreamModel.__module__]
     original = getattr(md_module, "prepare_crops", None)
@@ -688,33 +737,95 @@ def _patch_prepare_crops_for_dtype(hf_module: Any, dtype: "torch.dtype") -> None
 
     overlap_crop_image = getattr(original, "__globals__", {}).get("overlap_crop_image")
 
+    def _dbg(message: str) -> None:
+        if debug and log is not None:
+            log(f"[Crops] {message}")
+
     def _prepare_crops_safe(image: Any, config: Any, device: Any) -> tuple["torch.Tensor", Any]:
+        target_device = torch.device(device)
         if overlap_crop_image is not None and _np is not None:
+            crop_mode = "pyvips" if overlap_crop_image.__globals__.get("HAS_VIPS") else "PIL"
+            _dbg(f"inicio (device={target_device}, dtype={dtype}, recorte={crop_mode})")
             np_image = _np.array(image.convert("RGB"))
+            _dbg(f"imagen RGB shape={tuple(np_image.shape)} dtype={np_image.dtype}")
             overlap_crops = overlap_crop_image(
                 np_image,
                 max_crops=config.max_crops,
                 overlap_margin=config.overlap_margin,
             )
-            all_crops = _np.ascontiguousarray(
-                _np.transpose(overlap_crops["crops"], (0, 3, 1, 2))
+            raw_crops = overlap_crops["crops"]
+            _dbg(
+                f"overlap_crop_image ok shape={tuple(getattr(raw_crops, 'shape', ()))} "
+                f"tiling={overlap_crops.get('tiling')}"
             )
-            crops = torch.from_numpy(all_crops).to(dtype=torch.float32)
-            crops.div_(255.0).sub_(0.5).div_(0.5)
-            # Convertir dtype en CPU y transferir solo bytes al dispositivo destino:
-            # evita la conversion directa uint8/bfloat16 dentro de kernels CUDA.
-            crops = crops.to(dtype=dtype).contiguous().to(device=device).contiguous()
+            # uint8 -> float32 y copia contigua enteramente en NumPy.
+            all_crops = _np.ascontiguousarray(
+                _np.transpose(raw_crops, (0, 3, 1, 2)),
+                dtype=_np.float32,
+            )
+            _dbg(f"numpy float32 contiguo shape={tuple(all_crops.shape)} bytes={all_crops.nbytes}")
+            all_crops *= _np.float32(1.0 / 255.0)
+            all_crops -= _np.float32(0.5)
+            all_crops /= _np.float32(0.5)
+            _dbg("normalizacion numpy ok")
+            crops = torch.from_numpy(all_crops)
+            _dbg(f"torch.from_numpy ok dtype={crops.dtype} device={crops.device}")
+            crops = crops.to(device=target_device, dtype=dtype).contiguous()
+            _dbg(f"transferencia ok dtype={crops.dtype} device={crops.device} contiguous={crops.is_contiguous()}")
+            _cuda_synchronize(target_device, log=log if debug else None, label="crops transferidos")
             return crops, overlap_crops["tiling"]
         # Respaldo si cambia la implementacion remota: procesa en CPU con el codigo
         # original y luego transfiere el resultado ya contiguo al destino.
+        _dbg("sin overlap_crop_image/numpy: usando prepare_crops original en CPU")
         crops, tiling = original(image, config, torch.device("cpu"))
-        return crops.to(dtype=dtype).contiguous().to(device=device).contiguous(), tiling
+        crops = crops.to(device=target_device, dtype=dtype).contiguous()
+        _cuda_synchronize(target_device, log=log if debug else None, label="crops (respaldo)")
+        return crops, tiling
 
     _prepare_crops_safe._moondream_crops_wrapper = True
     _prepare_crops_safe._moondream_crops_orig = original
     _prepare_crops_safe.__name__ = "prepare_crops"
     _prepare_crops_safe.__module__ = original.__module__
     md_module.prepare_crops = _prepare_crops_safe
+
+
+def _install_stage_probes(
+    hf_module: Any,
+    log: Callable[[str], None],
+) -> None:
+    """Envuelve etapas clave del modelo para dejar rastro antes de un crash nativo.
+
+    Solo se instala con --debug-cuda. Sincroniza CUDA tras cada etapa para que un
+    error asincrono se atribuya a la etapa correcta en lugar de a una linea CPU
+    posterior.
+    """
+    model_cls = hf_module.MoondreamModel
+    for method_name in (
+        "encode_image",
+        "_run_vision_encoder",
+        "_vis_enc",
+        "_vis_proj",
+        "_prefill",
+        "_decode_one_tok",
+    ):
+        original = getattr(model_cls, method_name, None)
+        if original is None or getattr(original, "_moondream_stage_probe", False):
+            continue
+
+        def _make_wrapper(method_name: str, original: Any):
+            def _wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+                log(f"[Etapa] {method_name} inicio")
+                result = original(self, *args, **kwargs)
+                _cuda_synchronize(getattr(self, "device", None), log=log, label=f"etapa {method_name} fin")
+                log(f"[Etapa] {method_name} fin")
+                return result
+
+            _wrapper._moondream_stage_probe = True
+            _wrapper.__name__ = getattr(original, "__name__", method_name)
+            _wrapper.__doc__ = getattr(original, "__doc__", None)
+            return _wrapper
+
+        setattr(model_cls, method_name, _make_wrapper(method_name, original))
 
 
 def _validate_base_model(model: Any, device_info: DeviceInfo) -> None:
@@ -759,6 +870,7 @@ def load_base_model(
     model_dir: Path,
     device_info: DeviceInfo,
     log: Callable[[str], None] = print,
+    debug_cuda: bool = False,
 ) -> tuple[Any, str]:
     """Construye el modelo en meta y carga los pesos directo a device/dtype destino."""
     _require_runtime()
@@ -781,18 +893,23 @@ def load_base_model(
     with torch.device("meta"):
         model = hf_module.HfMoondream(config)
 
-    _patch_prepare_crops_for_dtype(hf_module, dtype)
+    _patch_prepare_crops_for_dtype(hf_module, dtype, log=log, debug=debug_cuda)
 
     weights_path = model_dir / "model.safetensors"
     dest_label = "GPU CUDA" if device_info.is_cuda else "CPU"
     log(f"[Modelo] Cargando pesos {device_info.dtype_name} en {dest_label} desde {weights_path.name}...")
     _load_weights_into_meta_model(model, weights_path, target_device, dtype)
     _rebuild_nonpersistent_buffers(model, target_device)
+    if device_info.is_cuda:
+        _cuda_synchronize(target_device, log=log if debug_cuda else None, label="pesos base cargados")
 
     model.eval()
     for param in model.parameters():
         param.requires_grad_(False)
     _validate_base_model(model, device_info)
+    if debug_cuda:
+        _install_stage_probes(hf_module, log)
+        log("[Diag] Probes de etapas CUDA instalados (--debug-cuda).")
 
     total_params = sum(p.numel() for p in model.parameters())
     weight_gib = sum(p.numel() * p.element_size() for p in model.parameters()) / (1024 ** 3)
@@ -1194,12 +1311,16 @@ class MoondreamEngine:
         device: str = "auto",
         use_adapter: bool = True,
         log: Optional[Callable[[str], None]] = print,
+        dtype: Optional[str] = None,
+        debug_cuda: bool = False,
     ) -> None:
         self.model_dir_arg: Path = Path(model_dir).expanduser() if model_dir else default_model_dir()
         self.adapter_arg: Optional[str] = str(adapter) if adapter is not None else None
         self.extract_dir: Optional[Path] = Path(extract_dir).expanduser() if extract_dir else None
         self.requested_device = device or "auto"
         self.use_adapter = bool(use_adapter)
+        self.dtype_arg = _normalize_dtype_override(dtype)
+        self.debug_cuda = bool(debug_cuda)
         self._log: Callable[[str], None] = log if log is not None else (lambda *_a, **_k: None)
 
         self.device_info: Optional[DeviceInfo] = None
@@ -1304,10 +1425,33 @@ class MoondreamEngine:
         t0 = time.perf_counter()
 
         device_info = resolve_device(self.requested_device)
+        if self.dtype_arg is not None:
+            if device_info.is_cuda:
+                capability = device_info.compute_capability or (0, 0)
+                if self.dtype_arg == "bfloat16" and capability < (8, 0):
+                    raise RuntimeError(
+                        f"La GPU {device_info.gpu_name} (sm_{capability[0]}{capability[1]}) no soporta bfloat16; "
+                        "usa --dtype float16."
+                    )
+                if self.dtype_arg != device_info.dtype_name:
+                    self._log(
+                        f"[Dispositivo] dtype forzado por --dtype: {self.dtype_arg} "
+                        f"(auto habria usado {device_info.dtype_name})"
+                    )
+                    device_info = replace(device_info, dtype_name=self.dtype_arg)
+            elif self.dtype_arg != device_info.dtype_name:
+                self._log(
+                    f"[AVISO] En CPU se usa {device_info.dtype_name}; se ignora dtype solicitado {self.dtype_arg}."
+                )
         self.device_info = device_info
         for warning in device_info.warnings:
             self._log(f"[AVISO] {warning}")
         torch_cuda = torch_cuda_build_version()
+        self._log(
+            f"[Diagnostico] python={sys.version.split()[0]} torch={pkg_version('torch')} "
+            f"cuda_torch={torch_cuda or 'ninguna'} numpy={pkg_version('numpy')} "
+            f"device={device_info.device} dtype={device_info.dtype_name} debug_cuda={self.debug_cuda}"
+        )
         if device_info.is_cuda:
             self._log(
                 f"[Dispositivo] CUDA: {device_info.gpu_name} | "
@@ -1366,12 +1510,19 @@ class MoondreamEngine:
 
         model_dir, _downloaded = ensure_model_dir(self.model_dir_arg, log=self._log)
         self.model_dir = model_dir
-        base_model, package_name = load_base_model(model_dir, device_info, log=self._log)
+        base_model, package_name = load_base_model(
+            model_dir,
+            device_info,
+            log=self._log,
+            debug_cuda=self.debug_cuda,
+        )
         self.base_model = base_model
         self.package_name = package_name
 
         try:
             if self.use_adapter and adapter_dir is not None:
+                if self.debug_cuda:
+                    self._log("[Diag] cargando adaptador PEFT...")
                 peft_model, modules, params = load_adapter(
                     base_model, adapter_dir, torch.device(device_info.device), log=self._log
                 )
@@ -1381,6 +1532,12 @@ class MoondreamEngine:
                 self.adapter_config = adapter_config
                 self.adapter_modules = modules
                 self.adapter_params = params
+                if device_info.is_cuda:
+                    _cuda_synchronize(
+                        torch.device(device_info.device),
+                        log=self._log if self.debug_cuda else None,
+                        label="adaptador PEFT cargado",
+                    )
         except Exception:
             self._cleanup_resources()
             self._closed = False
@@ -1470,25 +1627,42 @@ class MoondreamEngine:
         chunks: list[str] = []
         _seed_all(seed)
         started = time.perf_counter()
+        if self.debug_cuda:
+            self._log(
+                f"[Diag] query inicio pass={pass_name} stream={stream} "
+                f"device={getattr(self.device_info, 'device', '?')} dtype={getattr(self.device_info, 'dtype_name', '?')}"
+            )
         try:
             with torch.inference_mode(), adapter_ctx:
                 # Se llama a base_model.query (no a peft_model.query): PEFT modifica
                 # las capas del modelo base in-place y HfMoondream expone query ahi.
                 output = base.query(image, prompt, stream=stream, settings=settings)
+                if self.debug_cuda:
+                    self._log(f"[Diag] base.query retorno pass={pass_name}")
                 answer_iter = output.get("answer", "") if isinstance(output, dict) else output
                 if stream and not isinstance(answer_iter, str) and hasattr(answer_iter, "__iter__"):
+                    if self.debug_cuda:
+                        self._log(f"[Diag] stream inicio pass={pass_name}")
                     for chunk in answer_iter:
                         text = str(chunk)
                         if text:
                             chunks.append(text)
                             if on_chunk is not None:
                                 on_chunk(pass_name, text)
+                    if self.debug_cuda:
+                        self._log(f"[Diag] stream fin pass={pass_name} chars={len(''.join(chunks))}")
                 else:
                     text = str(answer_iter)
                     if text:
                         chunks.append(text)
                         if on_chunk is not None:
                             on_chunk(pass_name, text)
+                if self.debug_cuda:
+                    _cuda_synchronize(
+                        torch.device(self.device_info.device),
+                        log=self._log,
+                        label=f"query fin pass={pass_name}",
+                    )
             elapsed = time.perf_counter() - started
         finally:
             # Los KV cache se crean al vuelo y ocupan ~0.4 GB; se liberan tras cada pasada.
@@ -1566,6 +1740,11 @@ class MoondreamEngine:
         with self._inference_lock:
             if not self.loaded:
                 raise RuntimeError("El modelo no esta cargado.")
+            if self.debug_cuda:
+                self._log(
+                    f"[Diag] infer inicio passes={passes} max_tokens={max_tokens} "
+                    f"imagen={getattr(image, 'width', '?')}x{getattr(image, 'height', '?')}"
+                )
             available = self._max_available_tokens(prompt_text)
             if available is not None and max_tokens > available:
                 raise ValueError(

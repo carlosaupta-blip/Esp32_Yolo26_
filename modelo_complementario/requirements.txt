@@ -1,8 +1,8 @@
 # Dependencias de Moondream2 (modelo complementario): inferencia + interfaz web.
-# Probado con Python 3.13.4 y torch 2.11.0 (CPU o CUDA).
 #
 # torch NO se incluye aqui a proposito: lo instala instalar_dependencias.py
-# detectando si hay GPU NVIDIA/CUDA (o conserva el torch CPU si ya esta instalado).
+# fijando torch==2.14.0 (build CUDA segun el driver, o CPU), y conserva un
+# torch CUDA ya operativo si lo encuentra.
 transformers==4.52.4
 peft==0.16.0
 accelerate==1.16.0

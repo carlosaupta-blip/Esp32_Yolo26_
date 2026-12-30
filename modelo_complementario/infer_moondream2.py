@@ -129,6 +129,23 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default="auto",
         help="Dispositivo de ejecucion: auto elige CUDA si hay GPU NVIDIA disponible",
     )
+    parser.add_argument(
+        "--dtype",
+        choices=("auto", "float16", "bfloat16"),
+        default="auto",
+        help=(
+            "Precision en GPU: auto usa bfloat16 en sm_80+ y float16 en GPUs anteriores; "
+            "float16/bfloat16 fuerza una en concreto (util para diagnosticar)"
+        ),
+    )
+    parser.add_argument(
+        "--debug-cuda",
+        action="store_true",
+        help=(
+            "Registra cada etapa de prepare_crops/inferencia con sincronizacion CUDA "
+            "para localizar crashes nativos (mas lento)"
+        ),
+    )
     parser.add_argument("--max-tokens", type=_positive_int, default=md.DEFAULT_MAX_TOKENS, help="Maximo de tokens a generar")
     parser.add_argument(
         "--temperature",
@@ -432,6 +449,8 @@ def run(args: argparse.Namespace) -> int:
         extract_dir=args.extract_dir,
         device=args.device,
         use_adapter=not args.no_adapter,
+        dtype=args.dtype,
+        debug_cuda=bool(args.debug_cuda),
     )
     started = time.perf_counter()
     try:

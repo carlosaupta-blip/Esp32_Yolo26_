@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import faulthandler
+import functools
 import json
 import math
 import os
@@ -38,6 +39,7 @@ import sys
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -128,6 +130,8 @@ class WebSettings:
     extract_dir: Optional[Path] = None
     device: str = "auto"
     use_adapter: bool = True
+    dtype: str = "auto"
+    debug_cuda: bool = False
     max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB
     max_tokens_limit: int = DEFAULT_MAX_TOKENS_LIMIT
 
@@ -260,12 +264,17 @@ def create_app(
     settings: Optional[WebSettings] = None,
     engine: Optional[md.MoondreamEngine] = None,
     config_path: Optional[Path] = None,
+    engine_executor: Optional[ThreadPoolExecutor] = None,
 ) -> "FastAPI":
     """Crea la aplicacion FastAPI.
 
     Si `engine` se pasa ya cargado, se usa tal cual hasta que una recarga lo
     reemplace; el lifespan cierra el motor activo al apagar en cualquier caso.
     Si es None, el lifespan crea y carga un motor al iniciar.
+
+    Todo el ciclo del motor (cargar, inferir, recargar, cerrar) se ejecuta en un
+    unico hilo dedicado (`engine_executor` con max_workers=1) para evitar cambios
+    de hilo entre la carga CUDA y la inferencia.
     """
     check_web_dependencies()
     settings = settings or WebSettings()
@@ -278,6 +287,14 @@ def create_app(
         "<h1>Moondream2</h1><p>Falta el archivo web_ui.html junto a web_moondream2.py.</p>"
     )
     resolved_config_path = Path(config_path) if config_path is not None else DEFAULT_CONFIG_PATH
+    owns_executor = engine_executor is None
+    if engine_executor is None:
+        engine_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="moondream-engine")
+
+    async def _run_engine(func: Any, *args: Any, **kwargs: Any) -> Any:
+        """Ejecuta una operacion del motor siempre en el mismo hilo dedicado."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(engine_executor, functools.partial(func, *args, **kwargs))
 
     @asynccontextmanager
     async def lifespan(app_instance: "FastAPI"):
@@ -289,8 +306,11 @@ def create_app(
                 extract_dir=settings.extract_dir,
                 device=settings.device,
                 use_adapter=settings.use_adapter,
+                log=_log_event,
+                dtype=settings.dtype,
+                debug_cuda=settings.debug_cuda,
             )
-            await asyncio.to_thread(eng.load)
+            await _run_engine(eng.load)
             app_instance.state.engine = eng
         try:
             yield
@@ -298,10 +318,12 @@ def create_app(
             current_engine = app_instance.state.engine
             if current_engine is not None:
                 try:
-                    await asyncio.to_thread(current_engine.close)
+                    await _run_engine(current_engine.close)
                 except Exception:
                     traceback.print_exc()
                 app_instance.state.engine = None
+            if owns_executor:
+                engine_executor.shutdown(wait=True)
 
     app = FastAPI(
         title="Moondream2 local",
@@ -311,6 +333,8 @@ def create_app(
     )
     app.state.settings = settings
     app.state.engine = engine
+    app.state.engine_executor = engine_executor
+    app.state.owns_engine_executor = owns_executor
     app.state.started_at = None
     app.state.reloading = False
     app.state.last_reload_error = None
@@ -519,7 +543,7 @@ def create_app(
                 )
                 on_step, on_chunk = _progress_callbacks() if stream else (None, None)
                 try:
-                    result = await asyncio.to_thread(
+                    result = await _run_engine(
                         eng.infer,
                         pil_image,
                         prompt_clean,
@@ -654,7 +678,7 @@ def create_app(
         # Validacion previa sin tocar el motor actual: si el dispositivo pedido
         # no es utilizable (p. ej. cuda sin GPU), se informa de inmediato.
         try:
-            await asyncio.to_thread(md.resolve_device, new_device)
+            await _run_engine(md.resolve_device, new_device)
         except ValueError as exc:
             raise _ReloadError(str(exc), 400) from exc
         except RuntimeError as exc:
@@ -664,7 +688,7 @@ def create_app(
         # Preparar la carpeta del modelo (si falta, se descarga) ANTES de cerrar
         # el motor actual, para que un fallo de descarga no deje el servidor sin modelo.
         try:
-            await asyncio.to_thread(md.ensure_model_dir, new_model_dir)
+            await _run_engine(md.ensure_model_dir, new_model_dir)
         except Exception as exc:
             raise _ReloadError(f"No se pudo preparar la carpeta del modelo: {exc}", 500) from exc
 
@@ -672,7 +696,7 @@ def create_app(
             old_engine = app.state.engine
             if old_engine is not None:
                 try:
-                    await asyncio.to_thread(old_engine.close)
+                    await _run_engine(old_engine.close)
                 except Exception:
                     traceback.print_exc()
             app.state.engine = None
@@ -682,13 +706,16 @@ def create_app(
                 extract_dir=settings.extract_dir,
                 device=new_device,
                 use_adapter=settings.use_adapter,
+                log=_log_event,
+                dtype=settings.dtype,
+                debug_cuda=settings.debug_cuda,
             )
             try:
-                await asyncio.to_thread(new_engine.load)
+                await _run_engine(new_engine.load)
             except Exception as exc:
                 traceback.print_exc()
                 try:
-                    new_engine.close()
+                    await _run_engine(new_engine.close)
                 except Exception:
                     pass
                 restore_note = ""
@@ -699,8 +726,11 @@ def create_app(
                         extract_dir=settings.extract_dir,
                         device=old_device,
                         use_adapter=settings.use_adapter,
+                        log=_log_event,
+                        dtype=settings.dtype,
+                        debug_cuda=settings.debug_cuda,
                     )
-                    await asyncio.to_thread(restored.load)
+                    await _run_engine(restored.load)
                     app.state.engine = restored
                     restore_note = " Se restauro el modelo con la configuracion anterior."
                 except Exception as restore_exc:
@@ -973,6 +1003,23 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--dtype",
+        choices=("auto", "float16", "bfloat16"),
+        default="auto",
+        help=(
+            "Precision en GPU: auto usa bfloat16 en sm_80+ y float16 en GPUs anteriores; "
+            "float16/bfloat16 fuerza una en concreto (util para diagnosticar)"
+        ),
+    )
+    parser.add_argument(
+        "--debug-cuda",
+        action="store_true",
+        help=(
+            "Registra en server_web.log cada etapa de prepare_crops/inferencia con sincronizacion CUDA "
+            "para localizar crashes nativos (mas lento)"
+        ),
+    )
+    parser.add_argument(
         "--max-upload-mb",
         type=_positive_int,
         default=DEFAULT_MAX_UPLOAD_MB,
@@ -1029,6 +1076,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         extract_dir=args.extract_dir,
         device=device,
         use_adapter=not args.no_adapter,
+        dtype=args.dtype,
+        debug_cuda=bool(args.debug_cuda),
         max_upload_mb=args.max_upload_mb,
         max_tokens_limit=args.max_tokens_limit,
     )
@@ -1038,10 +1087,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     _write_event_log(
         DEFAULT_EVENT_LOG_PATH,
         f"[Servidor] inicio pid={os.getpid()} python={sys.version.split()[0]} host={args.host} "
-        f"port={args.port} device_solicitado={device} model_dir={model_dir}",
+        f"port={args.port} device_solicitado={device} dtype_solicitado={args.dtype} "
+        f"debug_cuda={bool(args.debug_cuda)} model_dir={model_dir}",
     )
     print("Iniciando servidor web de Moondream2 (modelo complementario)...", flush=True)
     print(f"Dispositivo solicitado : {device} ({device_source})", flush=True)
+    print(f"Precision solicitada   : {args.dtype}", flush=True)
+    print(f"Diagnostico CUDA       : {'activado (--debug-cuda)' if args.debug_cuda else 'normal'}", flush=True)
     print(f"Carpeta del modelo     : {model_dir} ({model_dir_source})", flush=True)
     print(f"Log de eventos         : {DEFAULT_EVENT_LOG_PATH}", flush=True)
     print(
@@ -1050,15 +1102,25 @@ def main(argv: Optional[list[str]] = None) -> int:
         flush=True,
     )
     print("Cargando el modelo una sola vez antes de aceptar peticiones (puede tardar unos minutos)...", flush=True)
+
+    def _log_engine(message: str) -> None:
+        print(message, flush=True)
+        _write_event_log(DEFAULT_EVENT_LOG_PATH, message)
+
+    engine_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="moondream-engine")
     engine = md.MoondreamEngine(
         model_dir=settings.model_dir,
         adapter=settings.adapter,
         extract_dir=settings.extract_dir,
         device=settings.device,
         use_adapter=settings.use_adapter,
+        log=_log_engine,
+        dtype=settings.dtype,
+        debug_cuda=settings.debug_cuda,
     )
     try:
-        engine.load()
+        # Carga en el MISMO hilo dedicado que luego ejecutara las inferencias.
+        engine_executor.submit(engine.load).result()
     except Exception as exc:
         if md.is_oom_error(exc):
             print(f"ERROR: {md.oom_message(engine.device_info)}", file=sys.stderr)
@@ -1066,10 +1128,18 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"ERROR: {exc}\nInstala con: {_SCRIPT_DIR / 'instalar_dependencias.py'}", file=sys.stderr)
         else:
             print(f"ERROR: {exc}", file=sys.stderr)
-        engine.close()
+        _write_event_log(
+            DEFAULT_EVENT_LOG_PATH,
+            f"[Servidor] ERROR al cargar el modelo: {type(exc).__name__}: {exc}",
+        )
+        try:
+            engine_executor.submit(engine.close).result()
+        except Exception:
+            pass
+        engine_executor.shutdown(wait=True)
         return 1
 
-    app = create_app(settings, engine=engine)
+    app = create_app(settings, engine=engine, engine_executor=engine_executor)
     app.state.event_log_path = DEFAULT_EVENT_LOG_PATH
     _write_event_log(
         DEFAULT_EVENT_LOG_PATH,
@@ -1100,7 +1170,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         _write_event_log(DEFAULT_EVENT_LOG_PATH, "[Servidor] error no controlado en uvicorn:\n" + traceback.format_exc())
         raise
     finally:
-        engine.close()
+        try:
+            engine_executor.submit(engine.close).result()
+        except Exception:
+            traceback.print_exc()
+        engine_executor.shutdown(wait=True)
         _write_event_log(DEFAULT_EVENT_LOG_PATH, "[Servidor] detenido")
     return 0
 
